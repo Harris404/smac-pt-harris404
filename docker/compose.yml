@@ -54,6 +54,12 @@ services:
     environment:
       <<: *keys
       PORT: "8001"
+      # Reliability layer: the author-collected GTFS-RT revision archive lives
+      # outside the repository; mount it read-only and point the agent at it.
+      SMAC_RT_DB: /rtdata/seq_rt.db
+    volumes:
+      - cache:/app/src/.cache
+      - ${SMAC_RT_DIR:-~/Desktop/REIT7820/data/collector}:/rtdata:ro
 
   policy:
     <<: *agent

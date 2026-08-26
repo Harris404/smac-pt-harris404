@@ -46,34 +46,82 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 ---
 
-## Tool 1 - `<tool_name>`
+## Tool 1 - `get_arrival_prediction`
 
-### v1 - initial draft
-> _Paste your first description here, verbatim, before you start testing._
+### v1 - initial draft (recorded 27 Aug 2026, before any Orchestrator testing)
+> Predicted arrivals for a bus route at a stop, as a calibrated range rather
+> than a single time, with a measure of how unstable the prediction currently is.
+>
+> For each upcoming arrival this returns the operator's live prediction plus
+> p50 and p90 arrival estimates derived from the empirical distribution of how
+> far this route's predictions have historically drifted at this time of day
+> and prediction horizon (author-collected archive, 18 Aug 2026 onward). Plan
+> against p90 when being late is costly; p50 is the median outcome.
+>
+> prediction_stability (0.0-1.0, interim v0 definition) is the share of this
+> route's tracked predictions over the last 15 minutes that did not move by
+> more than 60 seconds. 1.0 means predictions are currently settled; below
+> ~0.5 the feed is revising this service heavily and even p90 should be
+> treated with caution.
+>
+> Covers South East Queensland bus services in the Translink GTFS-Realtime
+> feed. Not a journey planner: it does not choose routes or handle transfers.
+> An empty `upcoming` list with status "no_upcoming_arrivals" means no live
+> prediction exists for this route at this stop within the feed's horizon -
+> common outside service hours.
 
 ### v2 - refined (this is what's served live)
-> _Paste the final version here. It must match the docstring in your agent._
+> _Pending: to be refined against console/Orchestrator selection evidence._
 
 ### What changed and why
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | e.g. added "Covers South East Queensland only" | Orchestrator called it for a Cairns query and got a refusal |
-| 2 | e.g. added "Does not report live availability or pricing" | It was selected over a fares agent for a cost question |
-| 3 | | |
+| 1 | | |
 
 ### Parameter descriptions
 
 | Parameter | v1 | v2 |
 |---|---|---|
-| `lat` | | |
-| `lon` | | |
+| `stop_id` | Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. Numeric string as it appears in GTFS stops.txt. | |
+| `route` | Route short name as shown to passengers, e.g. '66', 'M2', '199', 'L1'. Not the internal GTFS route_id. | |
 
 ---
 
-## Tool 2 - `<tool_name>`
+## Tool 2 - `check_service_alerts`
 
-_(Copy the block above. Delete any tools you don't have - between 1 and 5.)_
+### v1 - initial draft (recorded 27 Aug 2026, before any Orchestrator testing)
+> Current Translink service disruption notices for South East Queensland,
+> with machine-readable cause and effect codes.
+>
+> Each alert carries a cause (STRIKE, WEATHER, CONSTRUCTION, MAINTENANCE,
+> ACCIDENT, ...) and an effect (NO_SERVICE, REDUCED_SERVICE,
+> SIGNIFICANT_DELAYS, DETOUR, STOP_MOVED, ...), the operator's headline text,
+> the routes and stops it explicitly names, and its active period in ISO 8601.
+> This is live operator data, not a prediction.
+>
+> Filters match alerts that NAME the route or stop; network-wide notices
+> without named entities appear only in unfiltered queries. n_matched of 0
+> with status "ok" means no alert names that route or stop - normal, and good
+> news. Use get_arrival_prediction for delay estimates; this tool is for
+> planned or declared disruptions, including industrial action.
+
+### v2 - refined (this is what's served live)
+> _Pending: to be refined against console/Orchestrator selection evidence._
+
+### What changed and why
+
+| # | Change | Evidence that prompted it |
+|---|---|---|
+| 1 | | |
+
+### Parameter descriptions
+
+| Parameter | v1 | v2 |
+|---|---|---|
+| `route` | Optional route short name, e.g. '700' or 'M2'. Returns only alerts that explicitly name this route. Empty for no route filter. | |
+| `stop_id` | Optional Translink GTFS stop_id. Returns only alerts that explicitly name this stop. Empty for no stop filter. | |
+| `active_only` | If true (default), only alerts whose active period covers now. False also includes announced future disruptions. | |
 
 ---
 

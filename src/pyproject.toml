@@ -11,6 +11,8 @@ dependencies = [
     # Do not run `pip install -U mcp` during semester.
     "mcp>=2.0.0,<3",
     "httpx>=0.27",
+    # Reliability layer: parses the Translink GTFS-RT protobuf feeds.
+    "gtfs-realtime-bindings>=1.0",
     # Only needed for `run_eval.py --wandb`. Everything else runs without it.
     "wandb>=0.18",
 ]

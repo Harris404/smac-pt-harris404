@@ -11,3 +11,6 @@ usage*.jsonl
 /*.html
 orchestrator_trace.jsonl
 wandb/
+
+# macOS Finder droppings
+.DS_Store

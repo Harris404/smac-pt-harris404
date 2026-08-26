@@ -1,18 +1,27 @@
 """
-agents/public_transport.py - your Public Transport agent.
+agents/public_transport.py - the reliability layer for SEQ public transport.
 
     python agents/public_transport.py     # serves on :8001
 
-The server wiring is done. Fill in the tools.
+This agent does not compete with journey planners on point accuracy. It answers
+the question they leave unanswered: how much can this prediction be trusted?
+Arrival information is returned as an empirical distribution (p50/p90) with an
+explicit measure of how unstable the underlying prediction has recently been.
 
-Note on the data: stop_times.txt in the GTFS archive is 164 MB uncompressed.
-Reading it inside a tool call will exceed the 45-second budget.
+Tool inventory (spec allows five; geocode_place is switched off - transit
+queries name stops, and stop-name resolution against GTFS stops.txt is this
+agent's own citable data, planned inside plan_journey):
 
-Import note: use `from mcp.server import MCPServer`. Most tutorials show
-`FastMCP`, which is not in the SDK version this course requires.
+    get_arrival_prediction      implemented below
+    check_service_alerts        implemented below
+    plan_journey                planned - Week 5-6
+    assess_journey_feasibility  planned - Week 5-6
+    get_headway_regularity      planned - Week 6
 """
 import os
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
@@ -23,54 +32,175 @@ from pydantic import Field
 
 import common
 import data
-import llm                                 # llm.ask() writes prose about your results
-from smac import check_identity, guard, in_seq, out_of_scope, respond
+import rtdata
+from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
-# Change {slot} to your approved capability slot.
-AGENT_NAME = "smac-pt-changeme"
-VERSION = "0.1.0"
+AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
+VERSION = "0.3.0"
 
 check_identity(AGENT_NAME, VERSION)
 mcp = MCPServer(name=AGENT_NAME, version=VERSION)
 
-# health and geocode_place come from common.py. geocode_place is optional
-# and counts towards your five tools - drop it if your tools take no lat/lon.
+# geocode=False: all five domain-tool slots are reserved for this agent's own
+# capabilities, and none of them takes a raw lat/lon.
 common.register(mcp, agent_name=AGENT_NAME, version=VERSION,
-                data_sources=[data.GTFS_LICENCE])
+                data_sources=[rtdata.RT_LICENCE, data.GTFS_LICENCE, rtdata.ARCHIVE_NOTE],
+                geocode=False)
+
+SOURCES = [rtdata.RT_LICENCE, rtdata.ARCHIVE_NOTE]
 
 
-# YOUR TOOLS: one to five, verb-first snake_case.
-#
-# The docstring and parameter descriptions are the only things the Orchestrator
-# sees when deciding whether to call you, and their quality is graded.
-#
-# Compute your numbers in code. When you cannot answer, say so in a structured
-# response rather than inventing one - how you express that is your design.
-# Every response needs sources.
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(int(ts), BRISBANE_TZ).isoformat()
+
+
+_stop_names: dict[str, str] = {}
+
+
+def _stop_name(stop_id: str) -> str | None:
+    """Stop name from GTFS stops.txt; first call warms the cached archive."""
+    if not _stop_names:
+        try:
+            for row in data.gtfs_table("stops.txt"):
+                _stop_names[row["stop_id"]] = row["stop_name"]
+        except Exception:
+            return None                        # name is a nicety, never a failure
+    return _stop_names.get(stop_id)
+
 
 @mcp.tool()
 @guard
-def find_nearest_stops(
-    lat: Annotated[float, Field(description="WGS84 latitude of the search point, in South East Queensland.")],
-    lon: Annotated[float, Field(description="WGS84 longitude of the search point, in South East Queensland.")],
-    max_results: Annotated[int, Field(description="How many of the closest stops to return, 1 to 10.")] = 5,
+def get_arrival_prediction(
+    stop_id: Annotated[str, Field(
+        description="Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. "
+                    "Numeric string as it appears in GTFS stops.txt.")],
+    route: Annotated[str, Field(
+        description="Route short name as shown to passengers, e.g. '66', 'M2', '199', 'L1'. "
+                    "Not the internal GTFS route_id.")],
 ) -> dict:
-    """TODO: describe what this returns, what it covers, and what it does not."""
-    if not in_seq(lat, lon):
-        return out_of_scope(
-            f"This agent covers South East Queensland; {lat}, {lon} is outside it.",
-            sources=[data.GTFS_LICENCE],
-        )
+    """Predicted arrivals for a bus route at a stop, as a calibrated range rather
+    than a single time, with a measure of how unstable the prediction currently is.
 
-    # TODO: your logic here. data.gtfs_table("stops.txt") returns the 13,098 SEQ
-    # stops; haversine_m() in smac.py measures distance.
-    return out_of_scope(
-        "find_nearest_stops is not implemented yet.",
-        sources=[data.GTFS_LICENCE],
-    )
+    For each upcoming arrival this returns the operator's live prediction plus
+    p50 and p90 arrival estimates derived from the empirical distribution of how
+    far this route's predictions have historically drifted at this time of day
+    and prediction horizon (author-collected archive, 18 Aug 2026 onward). Plan
+    against p90 when being late is costly; p50 is the median outcome.
+
+    prediction_stability (0.0-1.0, interim v0 definition) is the share of this
+    route's tracked predictions over the last 15 minutes that did not move by
+    more than 60 seconds. 1.0 means predictions are currently settled; below
+    ~0.5 the feed is revising this service heavily and even p90 should be
+    treated with caution.
+
+    Covers South East Queensland bus services in the Translink GTFS-Realtime
+    feed. Not a journey planner: it does not choose routes or handle transfers.
+    An empty `upcoming` list with status "no_upcoming_arrivals" means no live
+    prediction exists for this route at this stop within the feed's horizon -
+    common outside service hours.
+    """
+    stop_id = str(stop_id).strip()
+    route_key = route.strip().upper()
+    now = time.time()
+
+    arrivals = rtdata.live_arrivals(stop_id, route_key)
+    stab = rtdata.stability(route_key, stop_id)
+
+    if not arrivals:
+        # In scope but nothing scheduled soon - say so honestly instead of guessing.
+        known = rtdata.residual_quantiles(route_key, now, 600)
+        if (known is None or known["stratum"] == "network") and stab is None:
+            return out_of_scope(
+                f"Route {route_key!r} is not present in the live feed or the "
+                "observation archive; it may not be a SEQ bus route.",
+                sources=SOURCES,
+            )
+        return respond({
+            "stop_id": stop_id,
+            "stop_name": _stop_name(stop_id),
+            "route": route_key,
+            "status": "no_upcoming_arrivals",
+            "upcoming": [],
+            "prediction_stability": stab,
+            "queried_at": _iso(now),
+        }, sources=SOURCES)
+
+    upcoming = []
+    for a in arrivals:
+        horizon = a["pred_arrival"] - now
+        entry = {
+            "trip_id": a["trip_id"],
+            "predicted_arrival": _iso(a["pred_arrival"]),
+            "horizon_s": seconds(max(horizon, 0)),
+            "operator_delay_s": a["delay_s"],
+        }
+        q = rtdata.residual_quantiles(route_key, a["pred_arrival"], horizon)
+        if q:
+            entry.update({
+                "p50": _iso(a["pred_arrival"] + q["q50"]),
+                "p90": _iso(a["pred_arrival"] + q["q90"]),
+                "n_observations": q["n"],
+                "stratum": q["stratum"],
+            })
+        upcoming.append(entry)
+
+    return respond({
+        "stop_id": stop_id,
+        "stop_name": _stop_name(stop_id),
+        "route": route_key,
+        "status": "ok",
+        "upcoming": upcoming,
+        "prediction_stability": stab,
+        "method": "empirical residual quantiles v0; last prediction before "
+                  "arrival stands in for the realised arrival",
+        "queried_at": _iso(now),
+    }, sources=SOURCES)
 
 
-# TODO: add your remaining tools here, up to five including geocode_place.
+@mcp.tool()
+@guard
+def check_service_alerts(
+    route: Annotated[str, Field(
+        description="Optional route short name, e.g. '700' or 'M2'. Returns only alerts "
+                    "that explicitly name this route. Empty for no route filter.")] = "",
+    stop_id: Annotated[str, Field(
+        description="Optional Translink GTFS stop_id. Returns only alerts that explicitly "
+                    "name this stop. Empty for no stop filter.")] = "",
+    active_only: Annotated[bool, Field(
+        description="If true (default), only alerts whose active period covers now. "
+                    "False also includes announced future disruptions, e.g. weekend track closures.")] = True,
+) -> dict:
+    """Current Translink service disruption notices for South East Queensland,
+    with machine-readable cause and effect codes.
+
+    Each alert carries a cause (STRIKE, WEATHER, CONSTRUCTION, MAINTENANCE,
+    ACCIDENT, ...) and an effect (NO_SERVICE, REDUCED_SERVICE,
+    SIGNIFICANT_DELAYS, DETOUR, STOP_MOVED, ...), the operator's headline text,
+    the routes and stops it explicitly names, and its active period in ISO 8601.
+    This is live operator data, not a prediction.
+
+    Filters match alerts that NAME the route or stop; network-wide notices
+    without named entities appear only in unfiltered queries. n_matched of 0
+    with status "ok" means no alert names that route or stop - normal, and good
+    news. Use get_arrival_prediction for delay estimates; this tool is for
+    planned or declared disruptions, including industrial action.
+    """
+    matched = rtdata.live_alerts(route, stop_id)
+    if active_only:
+        matched = [a for a in matched if a["active_now"]]
+    matched.sort(key=lambda a: (not a["active_now"], a["effect"]))
+    return respond({
+        "route": route.strip().upper() or None,
+        "stop_id": str(stop_id).strip() or None,
+        "active_only": active_only,
+        "n_matched": len(matched),
+        "alerts": matched[:15],
+        "queried_at": _iso(time.time()),
+    }, sources=[rtdata.ALERTS_LICENCE])
+
+
+# TODO Week 5-6: plan_journey, assess_journey_feasibility,
+#                get_headway_regularity, check_service_alerts.
 
 
 if __name__ == "__main__":
