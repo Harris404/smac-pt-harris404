@@ -8,12 +8,12 @@ Three things live here, matching the three time scales of the design:
 
          python rtdata.py --build          # minutes; rerun daily or weekly
 
-     The residual is final_prediction - prediction_at_observation: how far the
-     prediction still moved between when it was displayed and when the vehicle
-     arrived. The last prediction before arrival stands in for the realised
-     arrival until geofence-based reconstruction lands (Week 4). Quantiles are
-     stratified by (route, day type, time band, horizon band) with a fallback
-     chain for thin strata.
+     The residual is observed_arrival - prediction_at_observation: how far
+     each displayed prediction differed from the geofence-observed arrival
+     (arrivals.db, built by reconstruct.py). When the arrivals table is absent
+     the build falls back to the v0 proxy - final prediction standing in for
+     the realised arrival (--proxy forces it). Quantiles are stratified by
+     (route, day type, time band, horizon band) with a fallback chain.
 
   2. Live current predictions, fetched from the Translink TripUpdates feed and
      cached in memory for CACHE_TTL seconds - well inside the 45 s tool budget.
@@ -92,8 +92,15 @@ def band_for(ts: float) -> tuple[str, str]:
 
 # ---------------------------------------------------------------- offline build
 
-def build_residual_stats(since_days: int | None = None, verbose: bool = True) -> dict:
-    """Aggregate the revision archive into stratified residual quantiles.
+def build_residual_stats(since_days: int | None = None, verbose: bool = True,
+                         source: str = "observed") -> dict:
+    """Aggregate prediction residuals into stratified quantiles.
+
+    source="observed" (v1, default): residual = geofence-observed arrival minus
+    the prediction, joining the revision archive to arrivals.db. Origins
+    (seq 1) are excluded - fence entry is not a meaningful arrival there.
+    source="proxy" (v0): the last prediction stands in for the arrival; used
+    automatically when arrivals.db does not exist.
 
     Writes rt_stats.db with one row per stratum at four fallback levels:
       3: (route, day type, band, horizon band)   most specific
@@ -101,6 +108,8 @@ def build_residual_stats(since_days: int | None = None, verbose: bool = True) ->
       1: (route)
       0: ()                                       network-wide
     """
+    if source == "observed" and not ARRIVALS_DB.exists():
+        source = "proxy"
     t0 = time.time()
     STATS_DB.parent.mkdir(parents=True, exist_ok=True)
     # Temp tables need a writable main database, so work in a scratch file and
@@ -117,42 +126,59 @@ def build_residual_stats(since_days: int | None = None, verbose: bool = True) ->
     if since_days:
         cutoff = int(time.time()) - since_days * 86400
 
-    # One SQLite-side pass: last prediction per stop visit, then every earlier
-    # observation's residual against it. Hard caps discard the feed's known
-    # garbage (the -71,872 s class of record) before quantiles see it.
     if verbose:
-        print("pass 1/2: building residual table (SQLite-side) ...", flush=True)
-    # Both sides of the self-join are stu_rev; qualify the shared fragments.
+        print(f"pass 1/2: building residual table (source={source}) ...", flush=True)
     rk_q = SQL_ROUTE_KEY.replace("route_id", "s.route_id")
     dow_q = SQL_DOW.replace("pred_arrival", "s.pred_arrival")
     band_q = SQL_BAND.replace("pred_arrival", "s.pred_arrival")
-    src.executescript(f"""
-        CREATE TABLE finals AS
-          SELECT trip_id, start_date, stop_seq, MAX(obs_ts) AS t_last
-          FROM arc.stu_rev WHERE obs_ts >= {cutoff}
-          GROUP BY trip_id, start_date, stop_seq;
-        CREATE INDEX tf ON finals(trip_id, stop_seq, start_date);
-
-        CREATE TABLE resid AS
-          SELECT {rk_q} AS rk,
-                 {dow_q} AS dow,
-                 {band_q} AS band,
-                 CASE WHEN s.pred_arrival - s.obs_ts <= 300  THEN '0-5m'
+    hband_q = """CASE WHEN s.pred_arrival - s.obs_ts <= 300  THEN '0-5m'
                       WHEN s.pred_arrival - s.obs_ts <= 900  THEN '5-15m'
                       WHEN s.pred_arrival - s.obs_ts <= 1800 THEN '15-30m'
-                      ELSE '30-60m' END AS hband,
-                 fp.pred_arrival - s.pred_arrival AS r
-          FROM arc.stu_rev s
-          JOIN finals f  ON f.trip_id = s.trip_id AND f.stop_seq = s.stop_seq
-                        AND f.start_date = s.start_date
-          JOIN arc.stu_rev fp ON fp.trip_id = s.trip_id AND fp.stop_seq = s.stop_seq
-                         AND fp.start_date = s.start_date AND fp.obs_ts = f.t_last
-          WHERE s.obs_ts >= {cutoff}
-            AND s.obs_ts < f.t_last
-            AND s.pred_arrival - s.obs_ts BETWEEN 30 AND 3600
-            AND fp.pred_arrival - s.pred_arrival BETWEEN -7200 AND 7200;
-        CREATE INDEX tr ON resid(rk, dow, band, hband, r);
-    """)
+                      ELSE '30-60m' END"""
+    if source == "observed":
+        # v1: every archived prediction against the GPS-observed arrival.
+        # Drive from the (small) observed table, probing the archive by its
+        # (trip_id, stop_seq) index - the join order matters at this scale.
+        src.execute("ATTACH DATABASE ? AS obs", (str(ARRIVALS_DB),))
+        src.executescript(f"""
+            CREATE TABLE resid AS
+              SELECT {rk_q} AS rk, {dow_q} AS dow, {band_q} AS band,
+                     {hband_q} AS hband,
+                     CAST(o.t_arr - s.pred_arrival AS INT) AS r
+              FROM obs.observed o
+              CROSS JOIN arc.stu_rev AS s INDEXED BY ix_stu_trip
+                ON s.trip_id = o.trip_id AND s.stop_seq = o.seq
+               AND s.start_date = replace(o.service_date, '-', '')
+              WHERE o.seq > 1
+                AND s.obs_ts >= {cutoff}
+                AND s.pred_arrival - s.obs_ts BETWEEN 30 AND 3600
+                AND o.t_arr - s.pred_arrival BETWEEN -7200 AND 7200;
+            CREATE INDEX tr ON resid(rk, dow, band, hband, r);
+        """)
+    else:
+        # v0 proxy: the last prediction per stop visit stands in for the
+        # arrival. Hard caps discard the feed's known garbage first.
+        src.executescript(f"""
+            CREATE TABLE finals AS
+              SELECT trip_id, start_date, stop_seq, MAX(obs_ts) AS t_last
+              FROM arc.stu_rev WHERE obs_ts >= {cutoff}
+              GROUP BY trip_id, start_date, stop_seq;
+            CREATE INDEX tf ON finals(trip_id, stop_seq, start_date);
+            CREATE TABLE resid AS
+              SELECT {rk_q} AS rk, {dow_q} AS dow, {band_q} AS band,
+                     {hband_q} AS hband,
+                     fp.pred_arrival - s.pred_arrival AS r
+              FROM arc.stu_rev s
+              JOIN finals f  ON f.trip_id = s.trip_id AND f.stop_seq = s.stop_seq
+                            AND f.start_date = s.start_date
+              JOIN arc.stu_rev fp ON fp.trip_id = s.trip_id AND fp.stop_seq = s.stop_seq
+                             AND fp.start_date = s.start_date AND fp.obs_ts = f.t_last
+              WHERE s.obs_ts >= {cutoff}
+                AND s.obs_ts < f.t_last
+                AND s.pred_arrival - s.obs_ts BETWEEN 30 AND 3600
+                AND fp.pred_arrival - s.pred_arrival BETWEEN -7200 AND 7200;
+            CREATE INDEX tr ON resid(rk, dow, band, hband, r);
+        """)
     n_resid = src.execute("SELECT COUNT(*) FROM resid").fetchone()[0]
     if verbose:
         print(f"  {n_resid:,} residual observations  ({time.time()-t0:.0f}s)", flush=True)
@@ -200,6 +226,7 @@ def build_residual_stats(since_days: int | None = None, verbose: bool = True) ->
     stat = quantiles_for("1=1", ())
     out.execute("INSERT OR REPLACE INTO stats VALUES(0,'','','','',?,?,?,?)", stat)
     out.execute("INSERT OR REPLACE INTO meta VALUES('built_at', ?)", (str(int(time.time())),))
+    out.execute("INSERT OR REPLACE INTO meta VALUES('source', ?)", (source,))
     out.execute("INSERT OR REPLACE INTO meta VALUES('n_residuals', ?)", (str(n_resid),))
     out.commit()
     out.close()
@@ -552,8 +579,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Build the residual quantile stats.")
     ap.add_argument("--build", action="store_true")
     ap.add_argument("--days", type=int, default=None, help="only use the last N days")
+    ap.add_argument("--proxy", action="store_true",
+                    help="force the v0 final-prediction proxy instead of observed arrivals")
     args = ap.parse_args()
     if args.build:
-        print(build_residual_stats(since_days=args.days))
+        print(build_residual_stats(since_days=args.days,
+                                   source="proxy" if args.proxy else "observed"))
     else:
         ap.print_help()

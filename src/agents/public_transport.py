@@ -156,8 +156,8 @@ def get_arrival_prediction(
         "status": "ok",
         "upcoming": upcoming,
         "prediction_stability": stab,
-        "method": "empirical residual quantiles v0; last prediction before "
-                  "arrival stands in for the realised arrival",
+        "method": "empirical residual quantiles v1: each archived prediction "
+                  "compared with the geofence-observed arrival",
         "queried_at": _iso(now),
     }, sources=SOURCES)
 
