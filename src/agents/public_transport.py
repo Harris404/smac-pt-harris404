@@ -16,11 +16,13 @@ agent's own citable data, planned inside plan_journey):
     check_service_alerts        implemented below
     get_headway_regularity      implemented below
     plan_journey                implemented below (RAPTOR)
-    assess_journey_feasibility  planned - Week 5-6
+    assess_journey_feasibility  implemented below (Monte Carlo over observed delays)
 """
+import json
 import os
 import sys
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
@@ -37,7 +39,7 @@ import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
 AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 check_identity(AGENT_NAME, VERSION)
 mcp = MCPServer(name=AGENT_NAME, version=VERSION)
@@ -49,6 +51,7 @@ common.register(mcp, agent_name=AGENT_NAME, version=VERSION,
                 geocode=False)
 
 SOURCES = [rtdata.RT_LICENCE, rtdata.ARCHIVE_NOTE]
+FEAS_SOURCES = [rtdata.ARCHIVE_NOTE, data.GTFS_LICENCE]
 HEADWAY_SOURCES = [rtdata.ARCHIVE_NOTE, data.GTFS_LICENCE, rtdata.RT_LICENCE]
 
 
@@ -412,7 +415,243 @@ def plan_journey(
     }, sources=[data.GTFS_LICENCE])
 
 
-# TODO Week 5-6: assess_journey_feasibility.
+def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
+                midnight: float, rng, n_sims: int = 2000):
+    """Monte Carlo a journey against observed delay distributions.
+
+    `rides`: [{route, board_s, alight_s, board_stop_id}] in order.
+    `walks`: seconds of walking after each ride (len == len(rides), last =
+    egress walk). Missing a transfer costs the next route's scheduled headway.
+    Returns per-sim final arrivals (seconds) and per-transfer miss shares.
+    """
+    import numpy as np
+    n = len(rides)
+    draws, tags = [], []
+    for r in rides:
+        dow, band = rtdata.band_for(midnight + r["board_s"])
+        pool, tag = rtdata.delay_samples(r["route"], dow, band)
+        if pool is None or not len(pool):
+            pool = np.zeros(1)
+        draws.append(rng.choice(pool, n_sims))
+        tags.append(tag)
+    headways = []
+    for i in range(1, n):
+        dow, band = rtdata.band_for(midnight + rides[i]["board_s"])
+        hs = rtdata.headway_stats(rides[i]["route"], rides[i]["board_stop_id"], dow, band)
+        headways.append(hs["scheduled_headway_s"] if hs else 900)
+
+    late = np.zeros(n_sims)                      # accumulated extra lateness
+    miss_share = []
+    for i in range(n):
+        if i > 0:
+            ready = rides[i - 1]["alight_s"] + late + walks[i - 1]
+            board_actual = rides[i]["board_s"] + draws[i]
+            missed = ready > board_actual
+            miss_share.append(float(missed.mean()))
+            # made it: onward lateness is this trip's own delay;
+            # missed it: wait one headway on top of being late already
+            late = np.where(missed, ready - rides[i]["board_s"] + headways[i - 1],
+                            draws[i])
+        else:
+            late = draws[i]
+    finals = rides[-1]["alight_s"] + late + walks[-1]
+    return finals, miss_share, tags
+
+
+def _journey_to_rides(journey: dict, tt) -> tuple[list[dict], list[int], int]:
+    """Split a plan_journey-style leg list into rides + trailing walks."""
+    rides, walks, lead_walk = [], [], 0
+    for leg in journey["legs"]:
+        if leg["mode"] == "walk":
+            if rides:
+                walks[-1] += leg["walk_s"]
+            else:
+                lead_walk += leg["walk_s"]
+        else:
+            rides.append({"route": leg["route"],
+                          "board_s": leg["board_s"], "alight_s": leg["alight_s"],
+                          "board_stop_id": tt.stop_ids[leg["from"]],
+                          "board_name": tt.stop_names[leg["from"]],
+                          "alight_name": tt.stop_names[leg["to"]]})
+            walks.append(0)
+    return rides, walks, lead_walk
+
+
+@mcp.tool()
+@guard
+def assess_journey_feasibility(
+    origin: Annotated[str, Field(
+        description="Journey start: a Translink GTFS stop_id or a stop name, "
+                    "e.g. 'UQ Lakes station'.")],
+    destination: Annotated[str, Field(
+        description="Journey end: a GTFS stop_id or a stop name.")],
+    arrival_deadline: Annotated[str, Field(
+        description="When you must have arrived: ISO 8601, or 'HH:MM' for today. "
+                    "Times without a timezone are read as Brisbane time.")],
+    journey_json: Annotated[str, Field(
+        description="Optional: assess an externally planned journey instead of finding "
+                    "one. JSON list of ride legs in order, each "
+                    "{route, board_time, alight_time} (ISO times), optional walk_s "
+                    "after the leg and board_stop_id. Empty to plan internally.")] = "",
+) -> dict:
+    """Whether a journey will actually make a deadline, as a probability rather
+    than a promise, simulated against nine days of GPS-observed delays.
+
+    Given origin, destination and a hard arrival deadline, finds the latest
+    timetabled journey that is scheduled to make it, then Monte Carlo-simulates
+    it: each leg draws from the empirical delay distribution observed for that
+    route at that time of day, and each transfer is tested - a missed
+    connection costs the next route's scheduled headway. Returns the success
+    probability, the p50/p90 simulated arrival, the weakest transfer with its
+    miss probability, and leave_by. When success is below 90% and an earlier
+    departure exists, a safer option is included and recommended_buffer_min
+    says how much earlier to leave.
+
+    Scheduled feasibility is not certainty: this tool exists precisely because
+    timetable arithmetic overstates it. Pass journey_json to assess an
+    itinerary planned by another agent instead of planning internally. Deadlines
+    in the past, unknown stops, and unreachable pairs return structured
+    refusals. Simulations are seeded per query, so identical calls reproduce.
+    """
+    now = time.time()
+    deadline_ts = _parse_departure(arrival_deadline, now)
+    if deadline_ts is None or not arrival_deadline.strip():
+        return out_of_scope("arrival_deadline must be ISO 8601 or HH:MM.",
+                            sources=FEAS_SOURCES)
+    if deadline_ts <= now + 60:
+        return out_of_scope(
+            f"The deadline {arrival_deadline!r} is in the past or under a minute away.",
+            sources=FEAS_SOURCES)
+
+    import numpy as np
+    seed = zlib.crc32(f"{origin}|{destination}|{arrival_deadline}|{journey_json}".encode())
+    rng = np.random.default_rng(seed)
+
+    service_date, deadline_s = router.service_context(deadline_ts)
+    midnight = deadline_ts - deadline_s
+    tt = router.timetable(service_date)
+
+    # ---- external itinerary mode
+    if journey_json.strip():
+        try:
+            legs = json.loads(journey_json)
+            rides, walks = [], []
+            for leg in legs:
+                b = _parse_departure(leg["board_time"], now)
+                a = _parse_departure(leg["alight_time"], now)
+                rides.append({"route": str(leg["route"]),
+                              "board_s": int(b - midnight), "alight_s": int(a - midnight),
+                              "board_stop_id": str(leg.get("board_stop_id", "")),
+                              "board_name": leg.get("board_stop", ""),
+                              "alight_name": leg.get("alight_stop", "")})
+                walks.append(int(leg.get("walk_s", 0)))
+        except (ValueError, KeyError, TypeError) as exc:
+            return out_of_scope(f"journey_json could not be parsed: {exc}",
+                                sources=FEAS_SOURCES)
+        finals, miss, tags = _mc_journey(rides, walks, deadline_s, midnight, rng)
+        return respond(_feas_payload(rides, walks, finals, miss, tags, deadline_ts,
+                                     deadline_s, midnight, None, None, external=True),
+                       sources=FEAS_SOURCES)
+
+    # ---- internal planning mode
+    ends = {}
+    for role, query in (("origin", origin), ("destination", destination)):
+        idxs, name, candidates = router.resolve_stop(tt, query)
+        if not idxs:
+            return out_of_scope(f"No SEQ stop matches {query!r} for the {role}.",
+                                sources=FEAS_SOURCES)
+        if candidates:
+            return respond({"status": "ambiguous_stop", "which": role, "query": query,
+                            "best_match": name, "other_candidates": candidates},
+                           sources=FEAS_SOURCES)
+        ends[role] = (idxs, name)
+    (src, src_name), (dst, dst_name) = ends["origin"], ends["destination"]
+
+    # latest departure whose SCHEDULED arrival makes the deadline: walk a
+    # 5-minute grid back from the deadline (each probe is a ~75 ms query)
+    candidates = []
+    for back in range(5, 125, 5):
+        dep_s = deadline_s - back * 60
+        if midnight + dep_s < now - 60:
+            break
+        js = router.raptor(tt, {s: 0 for s in src}, set(dst), dep_s)
+        ok = [j for j in js if j["arrival_s"] <= deadline_s]
+        if ok:
+            best = min(ok, key=lambda j: (j["arrival_s"], j["transfers"]))
+            candidates.append((dep_s, best))
+            if len(candidates) >= 2:
+                break
+    if not candidates:
+        return respond({
+            "status": "no_feasible_journey",
+            "origin": {"query": origin, "resolved": src_name},
+            "destination": {"query": destination, "resolved": dst_name},
+            "deadline": _iso(deadline_ts),
+            "note": "No timetabled journey departing after now is scheduled to "
+                    "arrive by the deadline (3-transfer limit).",
+        }, sources=FEAS_SOURCES)
+
+    dep_s0, journey = candidates[0]
+    rides, walks, lead_walk = _journey_to_rides(journey, tt)
+    if not rides:
+        return out_of_scope("The only feasible connection is a walk; nothing to simulate.",
+                            sources=FEAS_SOURCES)
+    finals, miss, tags = _mc_journey(rides, walks, deadline_s, midnight, rng)
+    payload = _feas_payload(rides, walks, finals, miss, tags, deadline_ts,
+                            deadline_s, midnight, journey, lead_walk)
+    payload["origin"] = {"query": origin, "resolved": src_name}
+    payload["destination"] = {"query": destination, "resolved": dst_name}
+
+    # a safer, earlier alternative when the recommended one is shaky
+    if payload["recommended"]["success_probability"] < 0.9 and len(candidates) > 1:
+        dep_s1, j1 = candidates[1]
+        r1, w1, lw1 = _journey_to_rides(j1, tt)
+        if r1:
+            f1, m1, _ = _mc_journey(r1, w1, deadline_s, midnight, rng)
+            payload["safer_option"] = {
+                "leave_by": _iso(midnight + r1[0]["board_s"] - lw1),
+                "scheduled_arrival": _iso(midnight + j1["arrival_s"]),
+                "success_probability": round(float((f1 <= deadline_s).mean()), 3),
+            }
+            payload["recommended_buffer_min"] = int((rides[0]["board_s"] - r1[0]["board_s"]) / 60)
+    return respond(payload, sources=FEAS_SOURCES)
+
+
+def _feas_payload(rides, walks, finals, miss, tags, deadline_ts, deadline_s,
+                  midnight, journey, lead_walk, external=False):
+    import numpy as np
+    prob = float((finals <= deadline_s).mean())
+    weakest = None
+    if miss:
+        i = int(np.argmax(miss))
+        weakest = {"at_stop": rides[i + 1]["board_name"] or rides[i + 1]["board_stop_id"],
+                   "from_route": rides[i]["route"], "to_route": rides[i + 1]["route"],
+                   "miss_probability": round(miss[i], 3)}
+    return {
+        "status": "ok",
+        "deadline": _iso(deadline_ts),
+        "assessed": "external itinerary" if external else "latest feasible timetabled journey",
+        "recommended": {
+            "leave_by": _iso(midnight + rides[0]["board_s"] - (lead_walk or 0)),
+            "legs": [{"route": r["route"],
+                      "board": f'{r["board_name"]} {_iso(midnight + r["board_s"])[11:16]}',
+                      "alight": f'{r["alight_name"]} {_iso(midnight + r["alight_s"])[11:16]}'}
+                     for r in rides],
+            "scheduled_arrival": _iso(midnight + (journey["arrival_s"] if journey
+                                                  else rides[-1]["alight_s"] + walks[-1])),
+            "success_probability": round(prob, 3),
+            "p50_arrival": _iso(midnight + float(np.percentile(finals, 50))),
+            "p90_arrival": _iso(midnight + float(np.percentile(finals, 90))),
+            "weakest_transfer": weakest,
+        },
+        "delay_strata_used": tags,
+        "n_simulations": len(finals),
+        "method": "Monte Carlo over geofence-observed delay distributions; "
+                  "a missed transfer costs the next route's scheduled headway",
+    }
+
+
+# assess_journey_feasibility completes the five-tool inventory.
 
 
 if __name__ == "__main__":

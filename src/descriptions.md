@@ -202,6 +202,48 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 ---
 
+## Tool 5 - `assess_journey_feasibility`
+
+### v1 - initial draft (recorded 27 Aug 2026, before any Orchestrator testing)
+> Whether a journey will actually make a deadline, as a probability rather
+> than a promise, simulated against nine days of GPS-observed delays.
+>
+> Given origin, destination and a hard arrival deadline, finds the latest
+> timetabled journey that is scheduled to make it, then Monte Carlo-simulates
+> it: each leg draws from the empirical delay distribution observed for that
+> route at that time of day, and each transfer is tested - a missed connection
+> costs the next route's scheduled headway. Returns the success probability,
+> the p50/p90 simulated arrival, the weakest transfer with its miss
+> probability, and leave_by. When success is below 90% and an earlier
+> departure exists, a safer option is included and recommended_buffer_min says
+> how much earlier to leave.
+>
+> Scheduled feasibility is not certainty: this tool exists precisely because
+> timetable arithmetic overstates it. Pass journey_json to assess an itinerary
+> planned by another agent instead of planning internally. Deadlines in the
+> past, unknown stops, and unreachable pairs return structured refusals.
+> Simulations are seeded per query, so identical calls reproduce.
+
+### v2 - refined (this is what's served live)
+> _Pending: to be refined against console/Orchestrator selection evidence._
+
+### What changed and why
+
+| # | Change | Evidence that prompted it |
+|---|---|---|
+| 1 | | |
+
+### Parameter descriptions
+
+| Parameter | v1 | v2 |
+|---|---|---|
+| `origin` | GTFS stop_id or stop name. | |
+| `destination` | GTFS stop_id or stop name. | |
+| `arrival_deadline` | ISO 8601 or 'HH:MM' today; naive times read as Brisbane. | |
+| `journey_json` | Optional external itinerary: JSON ride legs {route, board_time, alight_time, walk_s?, board_stop_id?}. | |
+
+---
+
 ## Worked example
 
 Taken from the starter kit's charging tool, so you can see the shape.

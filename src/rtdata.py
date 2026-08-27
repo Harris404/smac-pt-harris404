@@ -340,6 +340,63 @@ def stability(route_short: str, stop_id: str | None = None) -> dict | None:
         cx.close()
 
 
+# ----------------------------------------------------- observed delay sampling
+
+_delay_lock = threading.Lock()
+_delay_cache: dict = {}
+_network_pool = None
+DELAY_CAP = 5000       # samples kept per stratum; plenty for Monte Carlo
+
+
+def delay_samples(route_short: str, dow: str, band: str):
+    """Empirical schedule-deviation samples (observed arrival - scheduled) for
+    a route in a time band, from the geofence-reconstructed events.
+
+    Returns (numpy array of delays in seconds, stratum tag). Falls back from
+    (route, day type, band) to (route) to a network-wide pool, so a journey leg
+    on a thinly observed route still simulates against real network behaviour
+    rather than an invented distribution. Origin stops (seq 1) are excluded -
+    departure behaviour there is a different process.
+    """
+    import numpy as np
+    global _network_pool
+    rk = route_short.strip().upper()
+    key = (rk, dow, band)
+    with _delay_lock:
+        if key in _delay_cache:
+            return _delay_cache[key]
+    if not ARRIVALS_DB.exists():
+        return None, "none"
+    try:
+        cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
+        rows = cx.execute("""
+            SELECT t_arr, t_arr - sched_arr FROM observed
+            WHERE route_key = ? AND seq > 1
+              AND t_arr - sched_arr BETWEEN -1800 AND 3600""", (rk,)).fetchall()
+        banded = [d for ta, d in rows if band_for(ta) == (dow, band)]
+        if len(banded) >= 30:
+            out, tag = banded, f"{rk}/{dow}/{band}"
+        elif len(rows) >= 30:
+            out, tag = [d for _, d in rows], rk
+        else:
+            with _delay_lock:
+                if _network_pool is None:
+                    _network_pool = np.asarray([d for d, in cx.execute("""
+                        SELECT t_arr - sched_arr FROM observed
+                        WHERE seq > 1 AND t_arr - sched_arr BETWEEN -1800 AND 3600
+                        ORDER BY RANDOM() LIMIT 20000""")], dtype=np.float64)
+            out, tag = _network_pool, "network"
+        cx.close()
+    except sqlite3.Error:
+        return None, "none"
+    arr = np.asarray(out, dtype=np.float64)
+    if len(arr) > DELAY_CAP:
+        arr = np.random.default_rng(0).choice(arr, DELAY_CAP, replace=False)
+    with _delay_lock:
+        _delay_cache[key] = (arr, tag)
+    return arr, tag
+
+
 # ------------------------------------------------------------- headway regularity
 
 BUNCH_FACTOR = 0.5     # Pi et al.: a gap under half the scheduled headway = bunched

@@ -118,6 +118,17 @@ QUERIES = [
         ],
     },
     {
+        "id": "pt-feasibility",
+        "domain": "public_transport",
+        "text": "Can I make it from UQ Lakes to Roma Street station by 9am, and how sure is that?",
+        "why": "The question a timetable cannot answer. The latest scheduled connection is Monte Carlo-simulated against nine days of GPS-observed delays; a tight transfer that looks fine on paper often carries most of the risk, and leaving five minutes earlier can double the success probability.",
+        "plan": [
+            {"agent": "public_transport", "tool": "assess_journey_feasibility",
+             "arguments": {"origin": "UQ Lakes", "destination": "Roma Street station",
+                            "arrival_deadline": "09:00"}},
+        ],
+    },
+    {
         "id": "pt-strike",
         "domain": "public_transport",
         "text": "Is any industrial action or planned disruption affecting the network right now?",
