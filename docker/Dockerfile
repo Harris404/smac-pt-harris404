@@ -12,7 +12,7 @@ WORKDIR /app
 
 # Dependencies first, so editing an agent does not reinstall them.
 RUN pip install --no-cache-dir "mcp>=2.0.0,<3" "httpx>=0.27" "wandb>=0.18" \
-    "gtfs-realtime-bindings>=1.0"   # reliability layer: Translink GTFS-RT protobuf
+    "gtfs-realtime-bindings>=1.0" "numpy>=1.26"   # GTFS-RT protobuf; RAPTOR arrays
 
 COPY src /app/src
 COPY application /app/application

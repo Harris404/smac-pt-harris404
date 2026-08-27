@@ -164,6 +164,44 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 ---
 
+## Tool 4 - `plan_journey`
+
+### v1 - initial draft (recorded 27 Aug 2026, before any Orchestrator testing)
+> Public transport journeys between two SEQ stops from the current Translink
+> timetable, computed with RAPTOR round-based routing.
+>
+> Returns the Pareto set over arrival time and number of transfers - up to
+> three journeys where each extra transfer must arrive strictly earlier, so a
+> direct-but-slower and a change-but-faster option can both appear. Each
+> journey lists its legs: route short name, boarding and alighting stop and
+> time, and walking transfers (within 250 m between stops).
+>
+> Times are SCHEDULED, not live: this tool answers "what connections exist".
+> For how much a specific arrival can be trusted right now, follow up with
+> get_arrival_prediction on the boarding stop, or check_service_alerts for
+> disruptions. Covers all Translink SEQ modes for routing. A status of
+> "ambiguous_stop" lists candidate stop names; "no_journeys_found" means no
+> timetabled connection within 3 transfers - common late at night.
+
+### v2 - refined (this is what's served live)
+> _Pending: to be refined against console/Orchestrator selection evidence._
+
+### What changed and why
+
+| # | Change | Evidence that prompted it |
+|---|---|---|
+| 1 | | |
+
+### Parameter descriptions
+
+| Parameter | v1 | v2 |
+|---|---|---|
+| `origin` | GTFS stop_id or stop name, e.g. 'UQ Lakes station'. | |
+| `destination` | GTFS stop_id or stop name. | |
+| `departure_time` | ISO 8601, 'HH:MM' for today, or empty for now; naive times read as Brisbane. | |
+
+---
+
 ## Worked example
 
 Taken from the starter kit's charging tool, so you can see the shape.

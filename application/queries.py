@@ -107,6 +107,17 @@ QUERIES = [
         ],
     },
     {
+        "id": "pt-journey",
+        "domain": "public_transport",
+        "text": "How do I get from UQ Lakes to Roma Street station right now?",
+        "why": "RAPTOR routing over the live timetable index: the Pareto set over arrival time and transfers, so a direct-but-slower and a change-but-faster option can both appear. Scheduled times - the reliability tools say how much to trust them.",
+        "plan": [
+            {"agent": "public_transport", "tool": "plan_journey",
+             "arguments": {"origin": "UQ Lakes", "destination": "Roma Street station",
+                            "departure_time": ""}},
+        ],
+    },
+    {
         "id": "pt-strike",
         "domain": "public_transport",
         "text": "Is any industrial action or planned disruption affecting the network right now?",

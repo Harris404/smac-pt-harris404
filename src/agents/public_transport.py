@@ -15,7 +15,7 @@ agent's own citable data, planned inside plan_journey):
     get_arrival_prediction      implemented below
     check_service_alerts        implemented below
     get_headway_regularity      implemented below
-    plan_journey                planned - Week 5-6
+    plan_journey                implemented below (RAPTOR)
     assess_journey_feasibility  planned - Week 5-6
 """
 import os
@@ -32,11 +32,12 @@ from pydantic import Field
 
 import common
 import data
+import router
 import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
 AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 check_identity(AGENT_NAME, VERSION)
 mcp = MCPServer(name=AGENT_NAME, version=VERSION)
@@ -287,8 +288,131 @@ def get_headway_regularity(
     }, sources=HEADWAY_SOURCES)
 
 
-# TODO Week 5-6: plan_journey, assess_journey_feasibility,
-#                get_headway_regularity, check_service_alerts.
+def _parse_departure(text: str, now: float) -> float | None:
+    """ISO 8601 (naive = Brisbane), 'HH:MM' (today), or empty for now."""
+    text = text.strip()
+    if not text:
+        return now
+    try:
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=BRISBANE_TZ)
+        return dt.timestamp()
+    except ValueError:
+        pass
+    try:
+        h, m = text.split(":")
+        base = datetime.fromtimestamp(int(now), BRISBANE_TZ)
+        return base.replace(hour=int(h), minute=int(m), second=0).timestamp()
+    except (ValueError, AttributeError):
+        return None
+
+
+@mcp.tool()
+@guard
+def plan_journey(
+    origin: Annotated[str, Field(
+        description="Where the journey starts: a Translink GTFS stop_id, or a stop name "
+                    "such as 'UQ Lakes station' or 'Roma Street station'.")],
+    destination: Annotated[str, Field(
+        description="Where the journey ends: a GTFS stop_id or a stop name.")],
+    departure_time: Annotated[str, Field(
+        description="When to leave: ISO 8601 (e.g. '2026-08-28T08:30:00+10:00'), 'HH:MM' "
+                    "for today, or empty for right now. Times without a timezone are "
+                    "read as Brisbane time.")] = "",
+) -> dict:
+    """Public transport journeys between two SEQ stops from the current
+    Translink timetable, computed with RAPTOR round-based routing.
+
+    Returns the Pareto set over arrival time and number of transfers - up to
+    three journeys where each extra transfer must arrive strictly earlier, so
+    a direct-but-slower and a change-but-faster option can both appear. Each
+    journey lists its legs: route short name, boarding and alighting stop and
+    time, and walking transfers (within 250 m between stops).
+
+    Times are SCHEDULED, not live: this tool answers "what connections exist".
+    For how much a specific arrival can be trusted right now, follow up with
+    get_arrival_prediction on the boarding stop, or check_service_alerts for
+    disruptions. Covers all Translink SEQ modes for routing (bus, rail, ferry,
+    light rail). A status of "ambiguous_stop" lists candidate stop names to
+    choose between; "no_journeys_found" means no timetabled connection within
+    3 transfers - common late at night.
+    """
+    now = time.time()
+    dep_ts = _parse_departure(departure_time, now)
+    if dep_ts is None:
+        return out_of_scope(
+            f"departure_time {departure_time!r} is not ISO 8601 or HH:MM.",
+            sources=[data.GTFS_LICENCE])
+
+    service_date, dep_s = router.service_context(dep_ts)
+    tt = router.timetable(service_date)
+
+    ends = {}
+    for role, query in (("origin", origin), ("destination", destination)):
+        idxs, name, candidates = router.resolve_stop(tt, query)
+        if not idxs:
+            return out_of_scope(
+                f"No SEQ stop matches {query!r} for the {role}.",
+                sources=[data.GTFS_LICENCE])
+        if candidates:
+            return respond({
+                "status": "ambiguous_stop", "which": role, "query": query,
+                "best_match": name, "other_candidates": candidates,
+                "hint": "Repeat the call with one of these names, or a stop_id.",
+            }, sources=[data.GTFS_LICENCE])
+        ends[role] = (idxs, name)
+
+    (src, src_name), (dst, dst_name) = ends["origin"], ends["destination"]
+    if set(src) & set(dst):
+        return out_of_scope("Origin and destination resolve to the same stop.",
+                            sources=[data.GTFS_LICENCE])
+
+    journeys = router.raptor(tt, {s: 0 for s in src}, set(dst), dep_s)
+
+    midnight = dep_ts - (dep_ts + 10 * 3600) % 86400
+    if dep_s >= 86400:
+        midnight -= 86400
+
+    def iso(sec: int) -> str:
+        return _iso(midnight + sec)
+
+    out = []
+    for j in journeys[:3]:
+        legs = []
+        for leg in j["legs"]:
+            if leg["mode"] == "walk":
+                legs.append({"mode": "walk", "walk_s": leg["walk_s"],
+                             "from": tt.stop_names[leg["from"]],
+                             "to": tt.stop_names[leg["to"]]})
+            else:
+                legs.append({
+                    "mode": "ride", "route": leg["route"], "trip_id": leg["trip_id"],
+                    "board_stop": tt.stop_names[leg["from"]],
+                    "board_stop_id": tt.stop_ids[leg["from"]],
+                    "board_time": iso(leg["board_s"]),
+                    "alight_stop": tt.stop_names[leg["to"]],
+                    "alight_stop_id": tt.stop_ids[leg["to"]],
+                    "alight_time": iso(leg["alight_s"]),
+                })
+        out.append({"arrival": iso(j["arrival_s"]),
+                    "duration_s": seconds(j["arrival_s"] - dep_s),
+                    "transfers": j["transfers"], "legs": legs})
+
+    return respond({
+        "origin": {"query": origin, "resolved": src_name, "platforms": len(src)},
+        "destination": {"query": destination, "resolved": dst_name, "platforms": len(dst)},
+        "departure": _iso(dep_ts),
+        "service_date": service_date,
+        "status": "ok" if out else "no_journeys_found",
+        "journeys": out,
+        "method": "RAPTOR over the current Translink GTFS timetable; "
+                  "scheduled times, Pareto-optimal in (arrival, transfers)",
+        "queried_at": _iso(now),
+    }, sources=[data.GTFS_LICENCE])
+
+
+# TODO Week 5-6: assess_journey_feasibility.
 
 
 if __name__ == "__main__":

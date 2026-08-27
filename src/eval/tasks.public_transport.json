@@ -117,5 +117,43 @@
       "status": "out_of_scope",
       "reason": "not present in the observation archive"
     }
+  },
+  {
+    "prompt": "How do I get from UQ Lakes to Roma Street station, leaving Friday 8:30am?",
+    "tools": [
+      {
+        "name": "plan_journey",
+        "input": {
+          "origin": "UQ Lakes",
+          "destination": "Roma Street station",
+          "departure_time": "2026-08-28T08:30:00+10:00"
+        }
+      }
+    ],
+    "output": {
+      "status": "ok",
+      "origin": {
+        "resolved": "UQ Lakes stop A"
+      },
+      "destination": {
+        "resolved": "Roma Street station"
+      }
+    }
+  },
+  {
+    "prompt": "Plan a trip from Hogwarts Express platform to UQ Lakes.",
+    "tools": [
+      {
+        "name": "plan_journey",
+        "input": {
+          "origin": "Hogwarts Express platform",
+          "destination": "UQ Lakes"
+        }
+      }
+    ],
+    "output": {
+      "status": "out_of_scope",
+      "reason": "No SEQ stop matches"
+    }
   }
 ]

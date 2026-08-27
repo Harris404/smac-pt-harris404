@@ -77,9 +77,13 @@ def build_gtfs_index() -> None:
     cx = sqlite3.connect(GTFS_DB)
     cx.executescript("""
         CREATE TABLE stops(stop_id TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL);
-        CREATE TABLE trips(trip_id TEXT PRIMARY KEY, route_id TEXT);
+        CREATE TABLE trips(trip_id TEXT PRIMARY KEY, route_id TEXT, service_id TEXT);
         CREATE TABLE stop_times(trip_id TEXT, seq INT, stop_id TEXT,
                                 arr_s INT, dep_s INT);
+        CREATE TABLE calendar(service_id TEXT PRIMARY KEY, mon INT, tue INT, wed INT,
+                              thu INT, fri INT, sat INT, sun INT,
+                              start_date TEXT, end_date TEXT);
+        CREATE TABLE calendar_dates(service_id TEXT, date TEXT, exception INT);
     """)
     z = zipfile.ZipFile(zpath)
     with z.open("stops.txt") as f:
@@ -89,8 +93,18 @@ def build_gtfs_index() -> None:
                 if r.get("stop_lat", "").strip()]
     cx.executemany("INSERT OR REPLACE INTO stops VALUES(?,?,?,?)", rows)
     with z.open("trips.txt") as f:
-        cx.executemany("INSERT OR REPLACE INTO trips VALUES(?,?)",
-                       ((r["trip_id"].strip(), r["route_id"].strip())
+        cx.executemany("INSERT OR REPLACE INTO trips VALUES(?,?,?)",
+                       ((r["trip_id"].strip(), r["route_id"].strip(), r["service_id"].strip())
+                        for r in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))))
+    with z.open("calendar.txt") as f:
+        cx.executemany("INSERT OR REPLACE INTO calendar VALUES(?,?,?,?,?,?,?,?,?,?)",
+                       ((r["service_id"].strip(), *(int(r[d]) for d in
+                         ("monday","tuesday","wednesday","thursday","friday","saturday","sunday")),
+                         r["start_date"].strip(), r["end_date"].strip())
+                        for r in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))))
+    with z.open("calendar_dates.txt") as f:
+        cx.executemany("INSERT INTO calendar_dates VALUES(?,?,?)",
+                       ((r["service_id"].strip(), r["date"].strip(), int(r["exception_type"]))
                         for r in csv.DictReader(io.TextIOWrapper(f, "utf-8-sig"))))
     with z.open("stop_times.txt") as f:
         batch = []
@@ -104,6 +118,7 @@ def build_gtfs_index() -> None:
         cx.executemany("INSERT INTO stop_times VALUES(?,?,?,?,?)", batch)
     cx.executescript("""
         CREATE INDEX st_trip ON stop_times(trip_id, seq);
+        CREATE INDEX cd_svc ON calendar_dates(service_id, date);
         CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
     """)
     cx.execute("INSERT INTO meta VALUES('built_at', ?)", (str(int(time.time())),))
