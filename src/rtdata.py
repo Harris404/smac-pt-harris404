@@ -49,6 +49,7 @@ COLLECTOR_DB = Path(os.environ.get(
 # Stats live NEXT TO the archive, not in the repo: they are derived from it,
 # machine-local, and in Docker both arrive through the same read-only mount.
 STATS_DB = Path(os.environ.get("SMAC_STATS_DB", COLLECTOR_DB.parent / "rt_stats.db"))
+ARRIVALS_DB = COLLECTOR_DB.parent / "arrivals.db"   # written by reconstruct.py
 
 BRISBANE_OFFSET = "+10 hours"          # AEST year-round, matches smac.BRISBANE_TZ
 CACHE_TTL = 45.0                       # live feed cache, seconds
@@ -337,6 +338,70 @@ def stability(route_short: str, stop_id: str | None = None) -> dict | None:
         }
     finally:
         cx.close()
+
+
+# ------------------------------------------------------------- headway regularity
+
+BUNCH_FACTOR = 0.5     # Pi et al.: a gap under half the scheduled headway = bunched
+GAP_MIN_S, GAP_MAX_S = 60, 7200   # gaps outside this range are data artefacts
+
+
+def headway_stats(route_short: str, stop_id: str,
+                  dow: str | None = None, band: str | None = None) -> dict | None:
+    """Observed vs scheduled headways for a route at a stop, from the
+    geofence-reconstructed arrival events (reconstruct.py).
+
+    Gaps are computed within one service day and one time band, then pooled
+    across the archive. Scheduled gaps come from the same trips' timetable
+    times, so both series describe services that actually ran. Returns None
+    when the arrivals table is missing or the stop/route pair is unobserved.
+    """
+    if not ARRIVALS_DB.exists():
+        return None
+    if dow is None or band is None:
+        dow, band = band_for(time.time())
+    try:
+        cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
+        rows = cx.execute("""
+            SELECT service_date, t_arr, sched_arr FROM observed
+            WHERE route_key = ? AND stop_id = ?""",
+            (route_short.strip().upper(), str(stop_id).strip())).fetchall()
+        cx.close()
+    except sqlite3.Error:
+        return None
+    by_day: dict[str, list] = {}
+    for date, t_arr, sched in rows:
+        d, b = band_for(t_arr)
+        if d == dow and b == band:
+            by_day.setdefault(date, []).append((t_arr, sched))
+    obs_gaps, sched_gaps = [], []
+    for day_rows in by_day.values():
+        day_rows.sort(key=lambda r: r[1])            # timetable order
+        for (t1, s1), (t2, s2) in zip(day_rows, day_rows[1:]):
+            if GAP_MIN_S <= s2 - s1 <= GAP_MAX_S:
+                sched_gaps.append(s2 - s1)
+            g = sorted((t1, t2))
+            if GAP_MIN_S <= g[1] - g[0] <= GAP_MAX_S:
+                obs_gaps.append(g[1] - g[0])
+    if len(obs_gaps) < 3 or not sched_gaps:
+        return None
+    obs_gaps.sort(); sched_gaps.sort()
+    med_obs = obs_gaps[len(obs_gaps) // 2]
+    med_sched = sched_gaps[len(sched_gaps) // 2]
+    mean = sum(obs_gaps) / len(obs_gaps)
+    var = sum((g - mean) ** 2 for g in obs_gaps) / len(obs_gaps)
+    threshold = BUNCH_FACTOR * med_sched
+    return {
+        "day_type": dow,
+        "band": band,
+        "days_covered": len(by_day),
+        "n_gaps": len(obs_gaps),
+        "scheduled_headway_s": int(med_sched),
+        "observed_headway_s": int(med_obs),
+        "headway_cov": round(var ** 0.5 / mean, 2) if mean else None,
+        "bunched_share": round(sum(1 for g in obs_gaps if g < threshold) / len(obs_gaps), 3),
+        "bunching_threshold_s": int(threshold),
+    }
 
 
 # ---------------------------------------------------------------- service alerts

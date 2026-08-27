@@ -199,6 +199,13 @@ def run(dates: list[str] | None, all_days: bool) -> None:
         lo, hi = src.execute("SELECT MIN(obs_ts), MAX(obs_ts) FROM vpos").fetchone()
         dates = sorted({_service_date(t) for t in range(lo, hi, 6 * 3600)})
     total_trips = total_rows = no_sched = 0
+    route_cache: dict[str, str] = {}
+
+    def route_key_of(trip_id: str) -> str:
+        if trip_id not in route_cache:
+            row = gx.execute("SELECT route_id FROM trips WHERE trip_id=?", (trip_id,)).fetchone()
+            route_cache[trip_id] = row[0].split("-", 1)[0].upper() if row else ""
+        return route_cache[trip_id]
 
     for date in dates:
         t0 = time.time()
@@ -221,7 +228,7 @@ def run(dates: list[str] | None, all_days: bool) -> None:
                 return
             trips += 1
             a = np.asarray(buf, dtype=np.float64)
-            rk = cur_trip.split("-", 1)[0]  # placeholder; real route via trips table
+            rk = route_key_of(cur_trip)
             for seq, stop_id, t_arr, t_dep, dist, arr_s, dep_s in _reconstruct_trip(
                     a[:, 0], a[:, 1], a[:, 2], stops):
                 rows_out.append((date, cur_trip, rk, seq, stop_id,

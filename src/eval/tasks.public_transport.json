@@ -4,7 +4,10 @@
     "tools": [
       {
         "name": "get_arrival_prediction",
-        "input": {"stop_id": "300012", "route": "700"}
+        "input": {
+          "stop_id": "300012",
+          "route": "700"
+        }
       }
     ],
     "output": {
@@ -18,7 +21,10 @@
     "tools": [
       {
         "name": "get_arrival_prediction",
-        "input": {"stop_id": "11501", "route": "M2"}
+        "input": {
+          "stop_id": "11501",
+          "route": "M2"
+        }
       }
     ],
     "output": {
@@ -31,7 +37,10 @@
     "tools": [
       {
         "name": "get_arrival_prediction",
-        "input": {"stop_id": "11501", "route": "999X"}
+        "input": {
+          "stop_id": "11501",
+          "route": "999X"
+        }
       }
     ],
     "output": {
@@ -49,7 +58,9 @@
     ],
     "output": {
       "active_only": true,
-      "sources": ["Translink SEQ GTFS-Realtime (ServiceAlerts)"]
+      "sources": [
+        "Translink SEQ GTFS-Realtime (ServiceAlerts)"
+      ]
     }
   },
   {
@@ -57,12 +68,54 @@
     "tools": [
       {
         "name": "check_service_alerts",
-        "input": {"route": "999X", "active_only": false}
+        "input": {
+          "route": "999X",
+          "active_only": false
+        }
       }
     ],
     "output": {
       "route": "999X",
       "n_matched": 0
+    }
+  },
+  {
+    "prompt": "Is the M2 bunching at UQ Lakes in the weekday morning peak?",
+    "tools": [
+      {
+        "name": "get_headway_regularity",
+        "input": {
+          "stop_id": "11501",
+          "route": "M2",
+          "window": "am_peak"
+        }
+      }
+    ],
+    "output": {
+      "status": "ok",
+      "stop_name": "UQ Lakes stop A",
+      "route": "M2",
+      "window": {
+        "day_type": "wd",
+        "band": "am_peak"
+      },
+      "scheduled_headway_s": 300
+    }
+  },
+  {
+    "prompt": "How regular is route 999X at UQ Lakes?",
+    "tools": [
+      {
+        "name": "get_headway_regularity",
+        "input": {
+          "stop_id": "11501",
+          "route": "999X"
+        }
+      }
+    ],
+    "output": {
+      "status": "out_of_scope",
+      "reason": "not present in the observation archive"
     }
   }
 ]

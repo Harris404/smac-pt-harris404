@@ -14,9 +14,9 @@ agent's own citable data, planned inside plan_journey):
 
     get_arrival_prediction      implemented below
     check_service_alerts        implemented below
+    get_headway_regularity      implemented below
     plan_journey                planned - Week 5-6
     assess_journey_feasibility  planned - Week 5-6
-    get_headway_regularity      planned - Week 6
 """
 import os
 import sys
@@ -36,7 +36,7 @@ import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
 AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 check_identity(AGENT_NAME, VERSION)
 mcp = MCPServer(name=AGENT_NAME, version=VERSION)
@@ -48,6 +48,7 @@ common.register(mcp, agent_name=AGENT_NAME, version=VERSION,
                 geocode=False)
 
 SOURCES = [rtdata.RT_LICENCE, rtdata.ARCHIVE_NOTE]
+HEADWAY_SOURCES = [rtdata.ARCHIVE_NOTE, data.GTFS_LICENCE, rtdata.RT_LICENCE]
 
 
 def _iso(ts: float) -> str:
@@ -197,6 +198,93 @@ def check_service_alerts(
         "alerts": matched[:15],
         "queried_at": _iso(time.time()),
     }, sources=[rtdata.ALERTS_LICENCE])
+
+
+@mcp.tool()
+@guard
+def get_headway_regularity(
+    stop_id: Annotated[str, Field(
+        description="Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A.")],
+    route: Annotated[str, Field(
+        description="Route short name as shown to passengers, e.g. 'M2', '199', '700'.")],
+    window: Annotated[str, Field(
+        description="Time band to analyse: 'now' (default, the current day type and band) or "
+                    "one of am_peak, day, pm_peak, evening, night (assessed for weekdays).")] = "now",
+) -> dict:
+    """How evenly a frequent bus route is actually running at a stop, measured
+    from GPS-observed arrivals rather than the timetable or any prediction.
+
+    Returns the scheduled and the observed median headway (gap between
+    consecutive buses) for the requested time band, pooled across the
+    observation archive, plus a bunching measure: the share of observed gaps
+    shorter than half the scheduled headway (the operational definition of bus
+    bunching). A high bunched share means buses arrive in pairs with long gaps
+    between - on frequent services this, not timetable punctuality, is what
+    determines real waiting time. Also reports the gaps between the next few
+    live predicted arrivals, flagging whether a bunch is forming right now.
+
+    Use for frequent services (scheduled headway 15 minutes or less); for a
+    specific next arrival time use get_arrival_prediction instead. Status
+    "insufficient_observations" means this stop-route pair has too few observed
+    events in the archive for the requested band - common for platform stop_ids
+    that few scheduled trips reference, or for infrequent routes.
+    """
+    stop_id = str(stop_id).strip()
+    route_key = route.strip().upper()
+    window = window.strip().lower()
+    now = time.time()
+
+    if window == "now":
+        dow, band = rtdata.band_for(now)
+    elif window in ("am_peak", "day", "pm_peak", "evening", "night"):
+        dow, band = "wd", window
+    else:
+        return out_of_scope(
+            f"window {window!r} is not recognised; use 'now', am_peak, day, "
+            "pm_peak, evening or night.", sources=HEADWAY_SOURCES)
+
+    stats = rtdata.headway_stats(route_key, stop_id, dow, band)
+
+    # live view: gaps between the next few predicted arrivals at this stop
+    arrivals = rtdata.live_arrivals(stop_id, route_key, limit=4)
+    live_gaps = [seconds(b["pred_arrival"] - a["pred_arrival"])
+                 for a, b in zip(arrivals, arrivals[1:])]
+    bunch_now = None
+    if stats and live_gaps:
+        bunch_now = live_gaps[0] < stats["bunching_threshold_s"]
+
+    if stats is None:
+        known = rtdata.residual_quantiles(route_key, now, 600)
+        if (known is None or known["stratum"] == "network") and not arrivals:
+            return out_of_scope(
+                f"Route {route_key!r} is not present in the observation archive "
+                "or the live feed; it may not be a SEQ bus route.",
+                sources=HEADWAY_SOURCES)
+        return respond({
+            "stop_id": stop_id, "stop_name": _stop_name(stop_id),
+            "route": route_key, "status": "insufficient_observations",
+            "window": {"day_type": dow, "band": band},
+            "live_next_gaps_s": live_gaps,
+            "queried_at": _iso(now),
+        }, sources=HEADWAY_SOURCES)
+
+    return respond({
+        "stop_id": stop_id, "stop_name": _stop_name(stop_id),
+        "route": route_key, "status": "ok",
+        "window": {"day_type": stats["day_type"], "band": stats["band"]},
+        "days_covered": stats["days_covered"],
+        "n_gaps": stats["n_gaps"],
+        "scheduled_headway_s": stats["scheduled_headway_s"],
+        "observed_headway_s": stats["observed_headway_s"],
+        "headway_cov": stats["headway_cov"],
+        "bunched_share": stats["bunched_share"],
+        "bunching_threshold_s": stats["bunching_threshold_s"],
+        "live_next_gaps_s": live_gaps,
+        "live_bunch_forming": bunch_now,
+        "method": "geofence-reconstructed arrivals (100 m fence, interpolated "
+                  "crossings); bunching threshold 0.5 x scheduled headway",
+        "queried_at": _iso(now),
+    }, sources=HEADWAY_SOURCES)
 
 
 # TODO Week 5-6: plan_journey, assess_journey_feasibility,

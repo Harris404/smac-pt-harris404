@@ -125,6 +125,45 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 ---
 
+## Tool 3 - `get_headway_regularity`
+
+### v1 - initial draft (recorded 27 Aug 2026, before any Orchestrator testing)
+> How evenly a frequent bus route is actually running at a stop, measured
+> from GPS-observed arrivals rather than the timetable or any prediction.
+>
+> Returns the scheduled and the observed median headway (gap between
+> consecutive buses) for the requested time band, pooled across the
+> observation archive, plus a bunching measure: the share of observed gaps
+> shorter than half the scheduled headway (the operational definition of bus
+> bunching). A high bunched share means buses arrive in pairs with long gaps
+> between - on frequent services this, not timetable punctuality, is what
+> determines real waiting time. Also reports the gaps between the next few
+> live predicted arrivals, flagging whether a bunch is forming right now.
+>
+> Use for frequent services (scheduled headway 15 minutes or less); for a
+> specific next arrival time use get_arrival_prediction instead. Status
+> "insufficient_observations" means this stop-route pair has too few observed
+> events in the archive for the requested band.
+
+### v2 - refined (this is what's served live)
+> _Pending: to be refined against console/Orchestrator selection evidence._
+
+### What changed and why
+
+| # | Change | Evidence that prompted it |
+|---|---|---|
+| 1 | | |
+
+### Parameter descriptions
+
+| Parameter | v1 | v2 |
+|---|---|---|
+| `stop_id` | Translink GTFS stop_id of the stop. | |
+| `route` | Route short name as shown to passengers. | |
+| `window` | 'now' or one of am_peak/day/pm_peak/evening/night (weekdays). | |
+
+---
+
 ## Worked example
 
 Taken from the starter kit's charging tool, so you can see the shape.
