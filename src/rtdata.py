@@ -18,10 +18,11 @@ Three things live here, matching the three time scales of the design:
   2. Live current predictions, fetched from the Translink TripUpdates feed and
      cached in memory for CACHE_TTL seconds - well inside the 45 s tool budget.
 
-  3. prediction_stability (interim v0): over the last 15 minutes, the share of
-     tracked stop visits for a route whose prediction did NOT move by more than
-     STABLE_SPAN_S. 1.0 = nothing moved. Formal definition is Week 4 work; the
-     v0 is documented in the tool description as interim.
+  3. prediction_stability (formal): exp(-mean |revision| / 120 s) over the
+     last 15 minutes - 1.0 when predictions are not moving, falling as the mean
+     revision magnitude grows. Chosen empirically over span-share and
+     revision-count candidates by Spearman correlation with realised prediction
+     error (stability_study.py --define).
 
 The collector database is NOT part of this repository. Point SMAC_RT_DB at it
 (defaults to the author's local path). It is opened read-only; the collector
@@ -54,7 +55,7 @@ ARRIVALS_DB = COLLECTOR_DB.parent / "arrivals.db"   # written by reconstruct.py
 BRISBANE_OFFSET = "+10 hours"          # AEST year-round, matches smac.BRISBANE_TZ
 CACHE_TTL = 45.0                       # live feed cache, seconds
 STABILITY_WINDOW_S = 15 * 60
-STABLE_SPAN_S = 60                     # a visit whose prediction moved <= this is "stable"
+STABILITY_SCALE_S = 120                # e-folding scale of the formal stability score
 MIN_STRATUM_N = 50                     # below this, fall back to a coarser stratum
 
 # Horizon bands: prediction error grows with how far out the prediction is.
@@ -321,11 +322,17 @@ def live_arrivals(stop_id: str, route_short: str, limit: int = 3) -> list[dict]:
 # ---------------------------------------------------------------- stability v0
 
 def stability(route_short: str, stop_id: str | None = None) -> dict | None:
-    """Interim stability over the last 15 minutes, from the revision archive.
+    """Formal prediction stability over the last 15 minutes.
 
-    Groups revisions by stop visit; a visit is stable when its prediction span
-    stayed within STABLE_SPAN_S. Falls back from stop level to route level when
-    the stop has too few active visits. None when the archive is unreachable.
+        stability = exp(-mean |revision| / STABILITY_SCALE_S)
+
+    where the mean is over every prediction revision recorded for the route
+    (preferring the specific stop when it has enough active visits) in the
+    window. 1.0 means predictions are not moving; ~0.5 means the average
+    revision is about two minutes. Selected over span-share (the v0) and
+    revision-count candidates because it ranks realised prediction error best
+    in the archive study (stability_study.py --define). None when the archive
+    is unreachable or nothing ran in the window.
     """
     if not COLLECTOR_DB.exists():
         return None
@@ -335,33 +342,44 @@ def stability(route_short: str, stop_id: str | None = None) -> dict | None:
     except sqlite3.Error:
         return None                      # archive unreachable: degrade, never fail
     try:
-        def visits(extra: str, params: tuple):
+        def rows_for(extra: str, params: tuple):
             # INDEXED BY matters: without it SQLite picks the (trip_id, stop_seq)
-            # index for the GROUP BY and scans the whole multi-GB archive. The
-            # obs_ts index bounds the scan to the 15-minute window.
+            # index and scans the whole multi-GB archive (see git history).
             return cx.execute(f"""
-                SELECT COUNT(*) - 1, MAX(pred_arrival) - MIN(pred_arrival)
+                SELECT trip_id, stop_seq, pred_arrival
                 FROM stu_rev INDEXED BY ix_stu_ts
                 WHERE obs_ts >= ? AND ({SQL_ROUTE_KEY}) = ? {extra}
-                GROUP BY trip_id, stop_seq""", params).fetchall()
+                ORDER BY trip_id, stop_seq, obs_ts""", params).fetchall()
 
         rk = route_short.strip().upper()
         scope = "stop"
         try:
-            rows = visits("AND stop_id = ?", (cutoff, rk, str(stop_id))) if stop_id else []
-            if len(rows) < 3:
-                scope, rows = "route", visits("", (cutoff, rk))
+            rows = rows_for("AND stop_id = ?", (cutoff, rk, str(stop_id))) if stop_id else []
+            if len({(t_, s_) for t_, s_, _ in rows}) < 3:
+                scope, rows = "route", rows_for("", (cutoff, rk))
         except sqlite3.Error:
             return None                  # e.g. WAL shm not writable on a ro mount
         if not rows:
             return None
-        stable = sum(1 for _, span in rows if span <= STABLE_SPAN_S)
+        visits: dict = {}
+        for trip, seq, pred in rows:
+            visits.setdefault((trip, seq), []).append(pred)
+        total_mag = n_revs = 0
+        for preds in visits.values():
+            for a, b in zip(preds, preds[1:]):
+                if a != b:
+                    n_revs += 1
+                    total_mag += abs(b - a)
+        import math
+        mean_mag = total_mag / n_revs if n_revs else 0.0
         return {
-            "value": round(stable / len(rows), 2),
+            "value": round(math.exp(-mean_mag / STABILITY_SCALE_S), 2),
+            "definition": f"exp(-mean|revision|/{STABILITY_SCALE_S}s), last 15 min",
             "scope": scope,
             "window_s": STABILITY_WINDOW_S,
-            "visits_tracked": len(rows),
-            "revisions": sum(max(r, 0) for r, _ in rows),
+            "visits_tracked": len(visits),
+            "revisions": n_revs,
+            "mean_abs_revision_s": int(mean_mag),
         }
     finally:
         cx.close()

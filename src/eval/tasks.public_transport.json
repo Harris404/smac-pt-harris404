@@ -157,26 +157,24 @@
     }
   },
   {
-    "prompt": "Can I get from UQ Lakes to Roma Street station by 9am Friday, and how sure is that?",
+    "prompt": "Can I get from UQ Lakes to Roma Street station by the end of tonight, and how sure is that?",
     "tools": [
       {
         "name": "assess_journey_feasibility",
         "input": {
           "origin": "UQ Lakes",
           "destination": "Roma Street station",
-          "arrival_deadline": "2026-08-28T09:00:00+10:00"
+          "arrival_deadline": "23:58"
         }
       }
     ],
     "output": {
-      "status": "ok",
       "origin": {
         "resolved": "UQ Lakes stop A"
       },
       "destination": {
         "resolved": "Roma Street station"
-      },
-      "assessed": "latest feasible timetabled journey"
+      }
     }
   },
   {

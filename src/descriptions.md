@@ -70,21 +70,29 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > prediction exists for this route at this stop within the feed's horizon -
 > common outside service hours.
 
-### v2 - refined (this is what's served live)
-> _Pending: to be refined against console/Orchestrator selection evidence._
+### v2 - in progress (this is what's served live)
+> As v1, with the stability paragraph replaced:
+>
+> prediction_stability (0.0-1.0) is exp(-mean |revision| / 120 s) over the
+> last 15 minutes of this route's tracked predictions: 1.0 means predictions
+> are not moving; around 0.5 the average revision is already two minutes, the
+> feed is rewriting this service heavily, and even p90 should be treated with
+> caution. This magnitude-based form was selected empirically - it ranks
+> realised prediction error better than revision-count or span-share
+> alternatives in the nine-day archive study.
 
 ### What changed and why
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | | |
+| 1 | Stability definition: interim span-share (v0) replaced by exp(-mean&#124;revision&#124;/120s), and the description now states the definition instead of calling it interim | stability_study.py --define, 7.9k (route, moment) samples with observed outcomes: Spearman rho vs realised mean error -0.151 (magnitude form) against -0.069 (span-share) and -0.066 (revision count); ordering stable across two independent samplings |
 
 ### Parameter descriptions
 
 | Parameter | v1 | v2 |
 |---|---|---|
-| `stop_id` | Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. Numeric string as it appears in GTFS stops.txt. | |
-| `route` | Route short name as shown to passengers, e.g. '66', 'M2', '199', 'L1'. Not the internal GTFS route_id. | |
+| `stop_id` | Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. Numeric string as it appears in GTFS stops.txt. | unchanged |
+| `route` | Route short name as shown to passengers, e.g. '66', 'M2', '199', 'L1'. Not the internal GTFS route_id. | unchanged |
 
 ---
 

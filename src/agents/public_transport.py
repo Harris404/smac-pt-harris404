@@ -92,11 +92,13 @@ def get_arrival_prediction(
     and prediction horizon (author-collected archive, 18 Aug 2026 onward). Plan
     against p90 when being late is costly; p50 is the median outcome.
 
-    prediction_stability (0.0-1.0, interim v0 definition) is the share of this
-    route's tracked predictions over the last 15 minutes that did not move by
-    more than 60 seconds. 1.0 means predictions are currently settled; below
-    ~0.5 the feed is revising this service heavily and even p90 should be
-    treated with caution.
+    prediction_stability (0.0-1.0) is exp(-mean |revision| / 120 s) over the
+    last 15 minutes of this route's tracked predictions: 1.0 means predictions
+    are not moving; around 0.5 the average revision is already two minutes, the
+    feed is rewriting this service heavily, and even p90 should be treated
+    with caution. This magnitude-based form was selected empirically - it
+    ranks realised prediction error better than revision-count or span-share
+    alternatives in the nine-day archive study.
 
     Covers South East Queensland bus services in the Translink GTFS-Realtime
     feed. Not a journey planner: it does not choose routes or handle transfers.
