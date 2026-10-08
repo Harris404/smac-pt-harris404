@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+import re
 import sqlite3
 import threading
 import time
@@ -31,9 +32,8 @@ from pathlib import Path
 
 import numpy as np
 
-from rtdata import COLLECTOR_DB
+from rtdata import COLLECTOR_DB, GTFS_DB
 
-GTFS_DB = COLLECTOR_DB.parent / "gtfs_index.db"
 
 TZ_S = 10 * 3600
 SERVICE_DAY_CUTOVER = 4          # hours; matches reconstruct.py
@@ -88,6 +88,9 @@ class Timetable:
                 "SELECT trip_id, route_id, service_id FROM trips"):
             if service_id in active:
                 trip_route[trip_id] = route_id.split("-", 1)[0].upper()
+        self.trip_ids: set[str] = set(trip_route)      # trips running this day
+        self.built_at = int((gx.execute(
+            "SELECT value FROM meta WHERE key='built_at'").fetchone() or (0,))[0])
 
         # Stops universe (index everything; unused stops cost nothing).
         self.stop_ids: list[str] = []
@@ -160,28 +163,123 @@ class Timetable:
 
         self.n_trips = sum(len(t) for t in self.pat_trip_ids)
 
+    def stop_context(self, stop_ids: list[str], route_key: str, trip_id: str) -> dict | None:
+        """Where a trip's visit to one of these stops sits in the day's timetable: its scheduled
+        departure, the gap to the route's previous departure at that stop, the route's usual gap there
+        over the day, and how far along the pattern the stop is. None when the timetable does not know
+        the trip at these stops. Feeds the crowding field (crowding.py)."""
+        for stop_id in stop_ids:
+            i = self.idx.get(stop_id)
+            if i is None:
+                continue
+            deps, hit = [], None
+            for p, pos in self.stop_pats.get(i, []):
+                if self.pat_route[p] != route_key:
+                    continue
+                col = self.pat_dep[p][:, pos]
+                deps.extend(int(x) for x in col)
+                if hit is None:
+                    rows = [k for k, t in enumerate(self.pat_trip_ids[p]) if t == trip_id]
+                    if rows:
+                        hit = (int(col[rows[0]]), int(pos), int(self.pat_dep[p].shape[1]))
+            if hit is None:
+                continue
+            dep, pos, n = hit
+            deps = sorted(set(deps))
+            k = deps.index(dep)
+            gaps = np.diff(deps)
+            return {"stop_id": stop_id, "dep_s": dep, "hw_sched_s": (dep - deps[k - 1]) if k > 0 else None,
+                    "hw_usual_s": float(np.median(gaps)) if len(gaps) else None,
+                    "route_pos": pos / max(n - 1, 1), "n_stops": n}
+        return None
+
+    def next_departures(self, stop_ids: list[str], route_key: str, from_s: int,
+                        horizon_s: int = 3600, limit: int = 6) -> list[dict]:
+        """Timetabled departures of a route at the given stop(s) within a
+        horizon - what the passenger *should* see, to compare with the feed."""
+        out = []
+        for stop_id in stop_ids:
+            i = self.idx.get(stop_id)
+            if i is None:
+                continue
+            for p, pos in self.stop_pats.get(i, []):
+                if self.pat_route[p] != route_key:
+                    continue
+                col = self.pat_dep[p][:, pos]
+                r = int(np.searchsorted(col, from_s))
+                while r < len(col) and col[r] <= from_s + horizon_s:
+                    out.append({"trip_id": self.pat_trip_ids[p][r], "stop_id": stop_id,
+                                "dep_s": int(col[r]),
+                                "sched_arr_s": int(self.pat_arr[p][r, pos]),
+                                "origin_dep_s": int(self.pat_dep[p][r, 0]),
+                                "is_origin": pos == 0})
+                    r += 1
+        out.sort(key=lambda d: d["dep_s"])
+        return out[:limit]
+
 
 _tt_lock = threading.Lock()
-_tt_cache: dict[str, Timetable] = {}
+_tt_cache: dict[str, tuple[float, Timetable]] = {}   # date -> (index mtime, tt)
 
 
 def timetable(service_date: str) -> Timetable:
+    """Per-day timetable, rebuilt when gtfs_index.db changes on disk (the
+    index is refreshed out-of-process whenever Translink republishes GTFS)."""
+    mtime = GTFS_DB.stat().st_mtime if GTFS_DB.exists() else 0.0
     with _tt_lock:
-        if service_date not in _tt_cache:
+        hit = _tt_cache.get(service_date)
+        if hit is None or hit[0] != mtime:
+            _tt_cache.pop(service_date, None)
             while len(_tt_cache) >= 2:             # keep at most two days in memory
                 _tt_cache.pop(next(iter(_tt_cache)))
-            _tt_cache[service_date] = Timetable(service_date)
-        return _tt_cache[service_date]
+            _tt_cache[service_date] = (mtime, Timetable(service_date))
+        return _tt_cache[service_date][1]
+
+
+_NAME_SUFFIX = re.compile(
+    r"(,?\s*(platform|stop)\s+[\w-]+|,\s*\d+[a-z]?|\s+(busway\s+)?station|\s+interchange)\s*$", re.I)
+# ', 2a' is the bare platform code Translink uses at the city bus stations
+# ('King George Square, 2a' .. '1c'): without it the six platforms never formed
+# one interchange and a query at 10780 saw only the M1/M2 platform.
+
+
+def _base_name(name: str) -> str:
+    """'Broadbeach North station, platform 2' -> 'broadbeach north';
+    'UQ Lakes stop A' / 'UQ Lakes station' -> 'uq lakes'."""
+    prev = None
+    while prev != name:
+        prev, name = name, _NAME_SUFFIX.sub("", name)
+    return name.strip().lower()
+
+
+def stop_cluster(tt: Timetable, stop_id: str, radius_m: float = 150.0) -> list[str]:
+    """The queried stop plus the platforms of the same station within
+    radius_m that share its base name. A station-level id (300012 'Broadbeach
+    North station') otherwise sees none of the departures published against
+    its platforms; the queried id always comes first."""
+    i = tt.idx.get(stop_id)
+    if i is None:
+        return [stop_id]
+    base = _base_name(tt.stop_names[i])
+    kx = 111_320.0 * math.cos(math.radians(float(tt.lat[i])))
+    d = np.hypot((tt.lat - tt.lat[i]) * 110_540.0, (tt.lon - tt.lon[i]) * kx)
+    out = [stop_id] + [tt.stop_ids[j] for j in np.nonzero(d <= radius_m)[0]
+                       if j != i and not tt.stop_ids[j].startswith("place_")
+                       and _base_name(tt.stop_names[j]) == base]
+    return out
 
 
 # --------------------------------------------------------------------- raptor
 
 def raptor(tt: Timetable, sources: dict[int, int], targets: set[int],
-           dep_s: int, max_rounds: int = MAX_ROUNDS) -> list[dict]:
+           dep_s: int, max_rounds: int = MAX_ROUNDS,
+           exclude_routes: set[str] | frozenset = frozenset()) -> list[dict]:
     """Earliest-arrival RAPTOR from source stops to target stops.
 
-    `sources` maps stop index -> access penalty seconds. Returns the Pareto
-    set over (arrival, transfers) as journeys with reconstructed legs.
+    `sources` maps stop index -> access penalty seconds. Routes in
+    `exclude_routes` (short names) are not boarded - used to plan around a
+    route under a NO_SERVICE alert. Returns the Pareto set over (arrival,
+    transfers) as journeys with reconstructed legs.
     """
     n = len(tt.stop_ids)
     best = np.full(n, INF)
@@ -202,6 +300,8 @@ def raptor(tt: Timetable, sources: dict[int, int], targets: set[int],
         queue: dict[int, int] = {}
         for s in marked:
             for p, pos in tt.stop_pats.get(s, []):
+                if exclude_routes and tt.pat_route[p] in exclude_routes:
+                    continue
                 queue[p] = min(queue.get(p, pos), pos)
         marked = set()
 
@@ -274,6 +374,7 @@ def _reconstruct(tt: Timetable, parent, tau_round, k: int, stop: int):
             "from": int(tt.pat_stops[p][b_pos]), "to": int(tt.pat_stops[p][a_pos]),
             "board_s": int(tt.pat_dep[p][row, b_pos]),
             "alight_s": int(tt.pat_arr[p][row, a_pos]),
+            "board_pos": b_pos,
         })
         stop = int(tt.pat_stops[p][b_pos])
         k -= 1
@@ -294,7 +395,7 @@ def resolve_stop(tt: Timetable, query: str) -> tuple[list[int], str | None, list
     q = query.strip()
     if q in tt.idx:
         i = tt.idx[q]
-        return [i], tt.stop_names[i], []
+        return _interchange(tt, [i]), tt.stop_names[i], []
     ql = q.lower()
     scored: dict[str, list[int]] = {}
     for i, name in enumerate(tt.stop_names):
@@ -302,6 +403,11 @@ def resolve_stop(tt: Timetable, query: str) -> tuple[list[int], str | None, list
         if ql in nl:
             scored.setdefault(name, []).append(i)
     if not scored:
+        # 'King George Square station', 'Cultural Centre busway station': people add a
+        # station word GTFS does not use. Retry on the base name before giving up.
+        base = _base_name(q)
+        if base and base != ql:
+            return resolve_stop(tt, base)
         return [], None, []
     names = sorted(scored, key=lambda nm: (not nm.lower().startswith(ql), len(nm)))
     top = names[0]
@@ -319,4 +425,28 @@ def resolve_stop(tt: Timetable, query: str) -> tuple[list[int], str | None, list
             idxs += js
         elif len(others) < 4:
             others.append(nm)
-    return idxs, top, others
+    return _interchange(tt, idxs), top, others
+
+
+def _interchange(tt: Timetable, idxs: list[int], radius_m: float = 150.0) -> list[int]:
+    """Seed the whole interchange, not just the stops whose name matched.
+
+    Since the GTFS package of 7 Sep 2026 every station name also matches a
+    'place_' parent entry that carries no trips, and a station-level stop
+    ('UQ Lakes station', 1882) sees none of the departures published against
+    its platforms ('UQ Lakes stop A'..'F', 27-62 m away) - RAPTOR does not walk
+    from a source before its first ride, so a query naming the station found
+    no journeys. Add every stop within radius_m that shares the base name (the
+    rule stop_cluster applies for arrivals) and drop the place_ entries when
+    real stops remain."""
+    out = list(dict.fromkeys(int(i) for i in idxs))
+    for i in list(out):
+        base = _base_name(tt.stop_names[i])
+        kx = 111_320.0 * math.cos(math.radians(float(tt.lat[i])))
+        d = np.hypot((tt.lat - tt.lat[i]) * 110_540.0, (tt.lon - tt.lon[i]) * kx)
+        for j in np.nonzero(d <= radius_m)[0]:
+            j = int(j)
+            if j not in out and _base_name(tt.stop_names[j]) == base:
+                out.append(j)
+    real = [i for i in out if not tt.stop_ids[i].startswith("place_")]
+    return real or out

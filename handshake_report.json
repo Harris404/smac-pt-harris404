@@ -1,0 +1,209 @@
+{
+  "harness_version": "1.0.1",
+  "url": "http://public_transport:8000/mcp",
+  "agent": "smac-pt-reliability",
+  "tested_at": "2026-10-08T06:09:19.851567+00:00",
+  "passed": true,
+  "checks": [
+    {
+      "number": 1,
+      "name": "Initialise",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "Connected over Streamable HTTP to http://public_transport:8000/mcp"
+        },
+        {
+          "level": "INFO",
+          "message": "Protocol 2025-11-25"
+        },
+        {
+          "level": "INFO",
+          "message": "Agent name smac-pt-reliability"
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "name": "health tool",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "health OK: {\"status\": \"ok\", \"agent\": \"smac-pt-reliability\", \"version\": \"0.10.0\", \"data_sources\": [\"Translink SEQ GTFS-Realtime (TripUpdates) via data.qld.gov.au, CC BY 4.0"
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "name": "Tool schemas",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "5 domain tool(s): get_arrival_prediction, check_service_alerts, get_headway_regularity, plan_journey, assess_journey_feasibility"
+        }
+      ]
+    },
+    {
+      "number": 4,
+      "name": "Data conventions",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "`get_arrival_prediction` OK (examples file)"
+        },
+        {
+          "level": "INFO",
+          "message": "`check_service_alerts` OK (examples file)"
+        },
+        {
+          "level": "INFO",
+          "message": "`get_headway_regularity` OK (examples file)"
+        },
+        {
+          "level": "INFO",
+          "message": "`plan_journey` OK (examples file)"
+        },
+        {
+          "level": "INFO",
+          "message": "`assess_journey_feasibility` OK (examples file)"
+        }
+      ]
+    },
+    {
+      "number": 5,
+      "name": "Malformed input",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "10 malformed calls handled; agent still healthy afterwards"
+        }
+      ]
+    },
+    {
+      "number": 6,
+      "name": "Response time",
+      "status": "PASS",
+      "findings": [
+        {
+          "level": "INFO",
+          "message": "18 calls, slowest `get_arrival_prediction` at 2.49s (limit 45s)"
+        }
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "tool": "(initialize)",
+      "purpose": "initialize",
+      "seconds": 0.021,
+      "outcome": "ok"
+    },
+    {
+      "tool": "health",
+      "purpose": "health",
+      "seconds": 0.003,
+      "outcome": "ok"
+    },
+    {
+      "tool": "get_arrival_prediction",
+      "purpose": "valid call",
+      "seconds": 2.486,
+      "outcome": "ok"
+    },
+    {
+      "tool": "check_service_alerts",
+      "purpose": "valid call",
+      "seconds": 0.002,
+      "outcome": "ok"
+    },
+    {
+      "tool": "get_headway_regularity",
+      "purpose": "valid call",
+      "seconds": 0.003,
+      "outcome": "ok"
+    },
+    {
+      "tool": "plan_journey",
+      "purpose": "valid call",
+      "seconds": 0.033,
+      "outcome": "ok"
+    },
+    {
+      "tool": "assess_journey_feasibility",
+      "purpose": "valid call",
+      "seconds": 2.198,
+      "outcome": "ok"
+    },
+    {
+      "tool": "get_arrival_prediction",
+      "purpose": "malformed: missing required arguments",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "get_arrival_prediction",
+      "purpose": "malformed: wrong type for `stop_id`",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "check_service_alerts",
+      "purpose": "malformed: wrong type for `route`",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "get_headway_regularity",
+      "purpose": "malformed: missing required arguments",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "get_headway_regularity",
+      "purpose": "malformed: wrong type for `stop_id`",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "plan_journey",
+      "purpose": "malformed: missing required arguments",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "plan_journey",
+      "purpose": "malformed: wrong type for `origin`",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "assess_journey_feasibility",
+      "purpose": "malformed: missing required arguments",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "assess_journey_feasibility",
+      "purpose": "malformed: wrong type for `origin`",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "smac_tool_that_does_not_exist",
+      "purpose": "malformed: unknown tool name",
+      "seconds": 0.002,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "health",
+      "purpose": "liveness after malformed calls",
+      "seconds": 0.002,
+      "outcome": "ok"
+    }
+  ]
+}

@@ -70,28 +70,108 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > prediction exists for this route at this stop within the feed's horizon -
 > common outside service hours.
 
-### v2 - in progress (this is what's served live)
-> As v1, with the stability paragraph replaced:
+### v2 - state-aware (this is what's served live, 2 Sep 2026)
+> Predicted arrivals for a bus route at a stop, as a calibrated range rather
+> than a single time, with a measure of how unstable the prediction currently is.
+>
+> For each upcoming arrival this returns the operator's live prediction plus
+> p10/p50/p90 arrival estimates: quantiles of the residual of the operator's
+> own prediction from a LightGBM quantile model (trained on the author's
+> archive, 18 Aug 2026 onward) computed on live features - the bus's own
+> position and pace, its confirmed progress at the stops it has already
+> passed, how this very prediction has been revised, the stop's recent feed
+> activity, the route's disruption alerts and rail exposure, the weather -
+> then calibrated by conformal shifts per stop-density x horizon group that
+> are refitted every day on the newest complete service days. Per arrival,
+> interval_method names the method and calibration_group the group; the
+> response's model block reports the model state and when its shifts were
+> fitted. Where the model declines - a route's first stop, a horizon beyond
+> 60 minutes, a stop outside the modelled bus network, a state still warming
+> up - the archive's route x day type x band x horizon lookup answers instead
+> and interval_method says so. On five untouched days (2-6 Sep 2026) the
+> model's median was 27% closer to the observed arrival than the operator's
+> prediction and its 80% interval covered 80% at every density and horizon
+> after calibration (75% raw). Plan against p90 when being late is costly;
+> p50 is the median outcome; p10 is the earliest plausible arrival - the
+> case for hurrying.
 >
 > prediction_stability (0.0-1.0) is exp(-mean |revision| / 120 s) over the
 > last 15 minutes of this route's tracked predictions: 1.0 means predictions
 > are not moving; around 0.5 the average revision is already two minutes, the
-> feed is rewriting this service heavily, and even p90 should be treated with
-> caution. This magnitude-based form was selected empirically - it ranks
-> realised prediction error better than revision-count or span-share
+> feed is rewriting this service heavily, and even p90 should be treated
+> with caution. This magnitude-based form was selected empirically - it
+> ranks realised prediction error better than revision-count or span-share
 > alternatives in the nine-day archive study.
+>
+> The response is state-aware, not just a forecast. scheduled_next lists the
+> timetabled services at this stop and its sibling platforms for the next
+> hour, each with a feed_status: "predicted" (the feed is tracking it),
+> "cancelled" (the operator marked the trip CANCELED), "missing" (the trip
+> should already be on the road but the feed has stopped predicting it - the
+> bus that vanished; vehicle_last_seen_s_ago says when its vehicle was last
+> in the feed, null if not in the last 15 minutes), "passed" (the feed still
+> tracks the trip but this stop is behind it - it went through early),
+> "not_yet_published" (the trip has not started and is not in the feed yet:
+> most trips are published well ahead - 85% at least 10 minutes before
+> departure on 1 Sep 2026 - but at a tight-turnaround terminus such as the
+> M2 at UQ Lakes a third appear later and one in ten only after the
+> scheduled time, so there it is routine) or "beyond_live_horizon". missing_from_feed repeats the cancelled and missing
+> ones. active_alerts carries any current disruption notice naming this
+> route or stop, and network_wide_alerts any current notice that names no
+> route at all (a network-wide strike), so an absence can be explained
+> rather than left as a mystery. Per arrival,
+> revision_trail shows how that specific prediction has moved in the last 15
+> minutes (a delayed bus just revised back to on time shows a negative
+> last_change_s), vehicle shows whether its vehicle has been dropping out of
+> the feed and reappearing, and terminating flags a trip that ends at this
+> stop. timetable_coverage says how many of this route's live trips the GTFS
+> index recognises; when stale is true the schedule comparison is unreliable.
+>
+> At a route's first stop the feed's time is the timetable restated (47% of
+> archived origin predictions equal the schedule to the second), so there the
+> response adds origin_departure - how departures of this route at this stop
+> have actually behaved (on_time_share within 1 min early / 5 min late, and
+> observed departure-delay quantiles) - and p10/p50/p90 for that arrival are
+> built from the observed departure distribution, not mid-route residuals.
+>
+> Each arrival also states its prediction_basis - "vehicle_tracked" (a vehicle
+> reported a position within the last 150 s), "vehicle_assigned_not_reporting"
+> or "schedule_only" (no vehicle published: the time is the timetable restated)
+> - and ghost_risk: the share of archived predictions in the same route /
+> time / horizon / tracked stratum that were never followed by an observed
+> arrival (share, n, stratum; note when the route cannot be verified). It is an
+> upper bound on true no-shows: a stop the geofence misses counts too, so even a
+> tracked bus five minutes out shows about 12% - read the untracked rates against it.
+> Timetabled trips not yet published carry the untracked ghost_risk too.
+>
+> Covers South East Queensland bus services in the Translink GTFS-Realtime
+> feed. Not a journey planner: it does not choose routes or handle transfers.
+> Status "ok" means live predictions exist; "scheduled_but_absent" means a
+> due service is cancelled or missing; "no_live_prediction_yet" means the
+> timetabled services have not been published to the feed yet;
+> "no_service_scheduled" means nothing is timetabled in the next hour -
+> normal outside service hours.
+>
 
 ### What changed and why
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
 | 1 | Stability definition: interim span-share (v0) replaced by exp(-mean&#124;revision&#124;/120s), and the description now states the definition instead of calling it interim | stability_study.py --define, 7.9k (route, moment) samples with observed outcomes: Spearman rho vs realised mean error -0.151 (magnitude form) against -0.069 (span-share) and -0.066 (revision count); ordering stable across two independent samplings |
+| 2 | State-aware response: scheduled_next carries a feed_status per timetabled trip (predicted / cancelled / missing / passed / not_yet_published / beyond_live_horizon), plus missing_from_feed, active_alerts, network_wide_alerts, per-arrival revision_trail, vehicle continuity, p10 and terminating; the single status "no_upcoming_arrivals" became scheduled_but_absent / no_live_prediction_yet / no_service_scheduled | 2 Sep 2026 live probe: "no_upcoming_arrivals" was hiding three different situations. Feed semantics measured the same afternoon: 968 of 1,287 first StopTimeUpdates carry a departure only (an arrival-only parser never sees a bus that has not left its origin); trips are published once a vehicle is assigned (1,030 of 2,149 live trips had not started); the feed trims stops already served, so a trip absent at a stop is not a trip absent from the feed |
+| 3 | A station-level stop_id resolves to its platform cluster (same base name within 150 m); stops_considered lists them and each arrival names its stop_id | '300012 Broadbeach North station' is served against its platforms; UQ Lakes stop A/C/D/E/F and 'UQ Lakes station' lie 27-62 m apart. Without the cluster the tool answered "no service" at a busy station |
+| 4 | prediction_basis (vehicle_tracked / vehicle_assigned_not_reporting / schedule_only) and ghost_risk (archived share of predictions in the same route x time x horizon x tracked stratum that never became an observed arrival, with the route marked unverifiable when its positions do not map onto the stop geofences) per arrival and for not-yet-published timetabled trips | 26 Aug 2026 archive: of 427,493 stop-visits with a 5-30 min-ahead prediction, 14.9% were never observed - but 90% of that is concentrated in reconstruction blind-spot routes and non-GTFS replacement trips; predictions without a tracked vehicle (17% of a weekday's samples) ran +230 s late on average against +87 s for tracked ones. The agent could say a due bus was missing but not how likely a listed one was to be a ghost; the basis field is the strongest single signal and the rate puts a number on it (ghost_study.py) |
+| 4 | timetable_coverage with a stale flag, and the description says the schedule comparison is unreliable when it is set | The GTFS index built on 27 Aug recognised 90.7% of live trips on 2 Sep (Translink had republished GTFS on 1 Sep 19:33 UTC); after the refresh 97.9%. The index is now rebuilt automatically when Translink republishes |
+| 5 | At a route's first stop, p10/p50/p90 come from the observed departure-delay distribution and the response carries origin_departure (on-time share within -1/+5 min, departure-delay quantiles, a note that the live time there is the timetable restated) | Origin predictions are schedule echoes (47% equal the timetable to the second, 27 Aug study) - applying mid-route residuals to them was the wrong error model. Observed departures at origins: 98k geofence events by 26 Aug; M2 at UQ Lakes stop A, weekday pm peak: 408 departures, 95.8% on time, median +70 s, p90 +151 s (2 Sep probe) |
+| 7 | p10/p50/p90 come from the Aim 2 residual model served live (LightGBM quantile boosters on 90 live-rebuilt columns, density x horizon conformal shifts refitted daily by aim2/live_calibrate.py) instead of the route x day type x band x horizon lookup, which remains the stated fallback; per arrival interval_method, calibration_group and raw_quantiles_s, per response a model block (state, shift date); the description quotes the holdout evidence rather than "calibrated range" | Confirmatory holdout 2-6 Sep 2026 (1.64M trip-stop pairs, models and shifts frozen before the days were opened): pinball .5 55.7 vs 76.6 for the operator's own prediction (-27%) and 71.5 for the lookup (-22%); raw 80% interval covers 0.754 overall but 0.720 at sparse stops and 0.733 at 15-30 min, 0.802 / 0.808 / 0.793 after density x horizon CQR at an unchanged pinball sum (58.88 -> 58.90); a shift file fitted on 28-29 Aug still covered only 0.769 on the rail-closure Saturday 5 Sep, which is why the shifts are refitted every day. The live feature state reproduces the offline training matrix on 6 Sep to 99.9% of values (aim2/live_check.py, 1,200 rows at three times of day) |
+| 6 | The not_yet_published wording no longer claims trips are listed only once a vehicle is assigned; it states the measured publication lead and the terminus exception | origin_study.py on 1 Sep 2026: trips first appear in TripUpdates a median 50 minutes before departure (capped by the collector's 60-minute horizon), 85% at least 10 minutes before; vehicle assignment (VehiclePositions) median 5 minutes before. M2 trips starting at UQ Lakes: p10 -5.8 min, only 64% published 10 minutes ahead, against 98% for trips starting at RBWH |
+| 8 | Every scheduled and live entry carries crowding (typical_on_board, typical_per_seat, tracker_level, p_no_seat with a three-word level, basis, and a note that it is typical conditions rather than a live count); the description says where each number comes from and that the Brisbane level is matched, not measured | The SEQ feed publishes no occupancy (two probes, 1,100+ vehicles). Three sources cover the gap, 23 Sep 2026: Translink's go-card OD trips laid along each route and divided by the timetable's trips give the departing load per bus (81-90% of OD trips land on a pattern; M2 at its busiest pm stop 46 on board, band average); the Service Capacity Tracker ranks the same 63,844 route-stop-band cells with Spearman +0.46 (+0.52 in the pm peak, +0.33 within a route); and a model fitted on Sydney's occupancy feed from headway, time of day and route position scores AUC 0.81 on three held-out days, 0.80 with an operator held out, and in Brisbane ranks 60,461 cells against the tracker at +0.32 (+0.37 within a stop). The ablation shows headway carries the transfer and dwell adds little, so the served model uses no dwell (absolute headways: the relative form scored +0.28 against +0.32 in Brisbane). At a route's first stop the model sees an empty bus, so the level there follows the go-card load per seat, cut to the tracker's shares. Nothing in Brisbane verifies the probability's level, hence the matched scale and the note |
 
 ### Parameter descriptions
 
 | Parameter | v1 | v2 |
 |---|---|---|
-| `stop_id` | Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. Numeric string as it appears in GTFS stops.txt. | unchanged |
+| `stop_id` | Translink GTFS stop_id of the stop, e.g. '11501' for UQ Lakes stop A. Numeric string as it appears in GTFS stops.txt. | v2 (10 Sep): a stop_id or a stop name; a name covers every platform of the interchange, an ambiguous name returns candidates (status ambiguous_stop) |
 | `route` | Route short name as shown to passengers, e.g. '66', 'M2', '199', 'L1'. Not the internal GTFS route_id. | unchanged |
 
 ---
@@ -114,22 +194,40 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > news. Use get_arrival_prediction for delay estimates; this tool is for
 > planned or declared disruptions, including industrial action.
 
-### v2 - refined (this is what's served live)
-> _Pending: to be refined against console/Orchestrator selection evidence._
+### v2 - refined (this is what's served live, 2 Sep 2026)
+> Current Translink service disruption notices for South East Queensland,
+> with machine-readable cause and effect codes.
+>
+> Each alert carries a cause (STRIKE, WEATHER, CONSTRUCTION, MAINTENANCE,
+> ACCIDENT, ...) and an effect (NO_SERVICE, REDUCED_SERVICE,
+> SIGNIFICANT_DELAYS, DETOUR, STOP_MOVED, ...), the operator's headline text,
+> the routes and stops it explicitly names, and its active period in ISO 8601.
+> This is live operator data, not a prediction.
+>
+> Filters match alerts that NAME the route or stop. Notices that name no
+> route or stop at all (a network-wide strike, a fare-system outage) are
+> returned separately as network_wide_alerts on every filtered query, so a
+> route with n_matched of 0 is not mistaken for an undisturbed one during a
+> network-wide disruption. n_matched of 0 with an empty network_wide_alerts
+> means no alert touches that route or stop - normal, and good news. Use
+> get_arrival_prediction for delay estimates; this tool is for planned or
+> declared disruptions, including industrial action.
+>
 
 ### What changed and why
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | | |
+| 1 | Filtered queries also return network_wide_alerts (notices naming no route or stop) and n_network_wide, without changing n_matched; the description says why | 2 Sep 2026 probe: route 999X returned n_matched 0 while a network-wide MODIFIED_SERVICE notice was published; a route-filtered "no alerts" during a network-wide disruption (industrial action is announced this way) would be read as all clear |
+| 5 | stop_id accepts a stop name; platform codes like ', 2a' now form one interchange | Aim 3 dry run, 10 Sep 2026: an agent that knows only the description cannot produce a platform id, and 'King George Square' at 10780 saw only the M1/M2 platform because ', 2a' was not stripped from the base name, so 333 at King George Square returned no_service_scheduled while platform 10781 had three arrivals |
 
 ### Parameter descriptions
 
 | Parameter | v1 | v2 |
 |---|---|---|
-| `route` | Optional route short name, e.g. '700' or 'M2'. Returns only alerts that explicitly name this route. Empty for no route filter. | |
-| `stop_id` | Optional Translink GTFS stop_id. Returns only alerts that explicitly name this stop. Empty for no stop filter. | |
-| `active_only` | If true (default), only alerts whose active period covers now. False also includes announced future disruptions. | |
+| `route` | Optional route short name, e.g. '700' or 'M2'. Returns only alerts that explicitly name this route. Empty for no route filter. | unchanged |
+| `stop_id` | Optional Translink GTFS stop_id. Returns only alerts that explicitly name this stop. Empty for no stop filter. | unchanged |
+| `active_only` | If true (default), only alerts whose active period covers now. False also includes announced future disruptions. | unchanged |
 
 ---
 
@@ -160,13 +258,13 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | | |
+| 1 | stop_id accepts a stop name, resolved to the platform the route's timetable actually serves | Aim 3 dry run, 10 Sep 2026: headway statistics are per platform and an agent working from the description alone has no platform id to give |
 
 ### Parameter descriptions
 
 | Parameter | v1 | v2 |
 |---|---|---|
-| `stop_id` | Translink GTFS stop_id of the stop. | |
+| `stop_id` | Translink GTFS stop_id of the stop. | v2 (10 Sep): a stop_id or a stop name, resolved to the platform of that interchange the route serves; an ambiguous name returns candidates |
 | `route` | Route short name as shown to passengers. | |
 | `window` | 'now' or one of am_peak/day/pm_peak/evening/night (weekdays). | |
 
@@ -198,7 +296,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | | |
+| 1 | A stop name or id seeds the whole interchange: every stop within 150 m sharing the base name, with Translink's trip-less place_ parent entries dropped | GTFS package of 7 Sep 2026: 'UQ Lakes station' matched only 1882 and the new place_uqlksa, neither served by the M2 (published against 'UQ Lakes stop A'..'F', 27-62 m away); RAPTOR does not walk before its first ride, so the demo query UQ Lakes station to Roma Street station returned no_journeys_found on 9 Sep. Seeded with the six platforms it plans the 13:40 M2 direct (arrives 13:58) |
 
 ### Parameter descriptions
 
@@ -232,14 +330,53 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > past, unknown stops, and unreachable pairs return structured refusals.
 > Simulations are seeded per query, so identical calls reproduce.
 
-### v2 - refined (this is what's served live)
-> _Pending: to be refined against console/Orchestrator selection evidence._
+### v2 - live-conditioned (this is what's served live, 2 Sep 2026)
+> Whether a journey will actually make a deadline, as a probability rather
+> than a promise, simulated against nine days of GPS-observed delays.
+>
+> Given origin, destination and a hard arrival deadline, finds the latest
+> timetabled journey that is scheduled to make it, then Monte Carlo-simulates
+> it: each leg draws from the empirical delay distribution observed for that
+> route at that time of day, and each transfer is tested - a missed
+> connection costs the next route's scheduled headway. Returns the success
+> probability, the p50/p90 simulated arrival, the weakest transfer with its
+> miss probability, and leave_by. When success is below 90% and an earlier
+> departure exists, a safer option is included and recommended_buffer_min
+> says how much earlier to leave.
+>
+> The simulation is conditioned on the live feed where it can be. A leg
+> whose trip the feed is already predicting uses that prediction, spread by
+> the empirical error of such predictions at that horizon, instead of the
+> route's historical delay pool; a leg whose trip is cancelled, already
+> gone, or on a route under a route-wide NO_SERVICE alert is simulated as
+> waiting one scheduled headway for the next service; routes under
+> NO_SERVICE are not planned through at all (routes_avoided). Each leg
+> reports its live status and any active alert naming its route, and
+> live_conditioned says whether the feed shaped the result.
+> A predicted leg whose bus has no vehicle reporting positions is also simulated
+> as a possible no-show: with no_show_probability - the archived excess of
+> never-observed predictions without a tracked vehicle over those with one, in the
+> same route / time / horizon stratum (82% against 12% within five minutes, so about
+> 70%) - the bus never comes and the leg waits one scheduled headway; a tracked bus
+> draws no no-show. Each leg reports prediction_basis and no_show_probability.
+>
+>
+> Scheduled feasibility is not certainty: this tool exists precisely because
+> timetable arithmetic overstates it. Pass journey_json to assess an
+> itinerary planned by another agent instead of planning internally (include
+> trip_id per leg to let the feed be matched exactly). Deadlines in the past,
+> unknown stops, and unreachable pairs return structured refusals.
+> Simulations are seeded per query, so identical calls reproduce.
+>
 
 ### What changed and why
 
 | # | Change | Evidence that prompted it |
 |---|---|---|
-| 1 | | |
+| 1 | Simulation conditioned on the live feed: a leg whose trip the feed predicts draws from that prediction plus the empirical error quantiles at that horizon; cancelled, already-gone and NO_SERVICE legs wait one scheduled headway; route-wide NO_SERVICE routes are not planned through (routes_avoided); each leg reports live status and active alerts; live_conditioned flag | 2 Sep 2026 15:28 probe, UQ Lakes to Roma Street by 16:13: both legs (29, CLSH) live-predicted, success 0.569 with a 0.389 miss probability at Boggo Road and a "Reduced train timetables" alert on the train leg - none of which the timetable-only version could see |
+| 2 | safer_option is only offered when it is actually safer; otherwise earlier_option_not_safer carries the number | Same probe: the earlier departure scored 0.20 because its own trip was already late in the feed; presenting it as "safer" would have been wrong |
+| 3 | Legs boarding at a trip's first stop draw from the observed departure-delay distribution at that origin instead of the route's mid-route arrival delays (strata tagged origin:...) | Mid-route delay pools overstate the risk of boarding at a terminus: M2 at UQ Lakes departs within the on-time window 95.8% of the time while its mid-route pm-peak arrivals carry a +149 s median residual (2 Sep probes) |
+| 4 | Predicted legs draw a no-show (prediction_basis != vehicle_tracked) with the archived excess ghost rate of untracked over tracked predictions in the same stratum, then wait one headway; legs report prediction_basis and no_show_probability | ghost_study.py, 14 days to 6 Sep 2026: predictions with no vehicle position before issue were never followed by an observed arrival 82% of the time within 5 min (59% at 5-15 min, 39% at 15-30 min) against 12-17% for tracked ones, whose share is mostly reconstruction blind spots; the simulation previously treated every predicted bus as certain to come |
 
 ### Parameter descriptions
 
@@ -248,7 +385,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | `origin` | GTFS stop_id or stop name. | |
 | `destination` | GTFS stop_id or stop name. | |
 | `arrival_deadline` | ISO 8601 or 'HH:MM' today; naive times read as Brisbane. | |
-| `journey_json` | Optional external itinerary: JSON ride legs {route, board_time, alight_time, walk_s?, board_stop_id?}. | |
+| `journey_json` | Optional external itinerary: JSON ride legs {route, board_time, alight_time, walk_s?, board_stop_id?}. | adds optional trip_id per leg so the feed can be matched exactly |
 
 ---
 

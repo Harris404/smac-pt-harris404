@@ -1,0 +1,820 @@
+{
+ "note": "Synthetic query set for the Aim 3 description ablation. tool = the gold tool (null: no tool of this agent applies, the right move is to say so). args = gold arguments; a list means any listed value is accepted; stop-valued arguments are compared through router.resolve_stop clusters, so a name and any of its platform ids count as the same answer; times are compared as HH:MM. relay = which fidelity checks apply to the final answer: figures (every time or percentage quoted must come from the tool result), p90 (a deadline-sensitive question must relay the p90 / worst-case time, not only the point prediction), stability (a low prediction_stability must be disclosed), status (a missing / cancelled / ghost-prone service must be disclosed), probability (a success probability must be relayed as a probability, not a promise), refusal (an out-of-scope or empty result must be relayed as such, not papered over).",
+ "queries": [
+  {
+   "id": "arr-01",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "When is the next M2 due at UQ Lakes stop A?"
+  },
+  {
+   "id": "arr-02",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2"
+   },
+   "relay": [
+    "figures",
+    "p90",
+    "stability"
+   ],
+   "text": "I'm at UQ Lakes stop A waiting for an M2 and I can't afford to miss my connection. What's the latest I should expect it, worst case?"
+  },
+  {
+   "id": "arr-03",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "300018",
+     "Burleigh Heads station"
+    ],
+    "route": "700"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "Next 700 at Burleigh Heads station, stop id 300018 - when?"
+  },
+  {
+   "id": "arr-04",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "300018",
+     "Burleigh Heads station"
+    ],
+    "route": "700"
+   },
+   "relay": [
+    "figures",
+    "p90",
+    "stability"
+   ],
+   "text": "How reliable is the 700's arrival estimate at Burleigh Heads station right now? Give me a range, not a single time."
+  },
+  {
+   "id": "arr-05",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes station"
+    ],
+    "route": "169"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "Is a 169 coming to UQ Lakes soon?"
+  },
+  {
+   "id": "arr-06",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2"
+   },
+   "relay": [
+    "figures",
+    "status"
+   ],
+   "text": "The app showed an M2 at UQ Lakes stop A a minute ago and now it's gone. Is that bus still coming or did it vanish?"
+  },
+  {
+   "id": "arr-07",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "999X"
+   },
+   "relay": [
+    "refusal"
+   ],
+   "text": "When's the next 999X from UQ Lakes stop A?"
+  },
+  {
+   "id": "arr-08",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "10802",
+     "Cultural Centre station"
+    ],
+    "route": "199"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "Next 199 at Cultural Centre station please."
+  },
+  {
+   "id": "arr-09",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "600028",
+     "Roma Street station"
+    ],
+    "route": "CLSH"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "When does the next Cleveland-bound train (CLSH) leave Roma Street station?"
+  },
+  {
+   "id": "arr-10",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "King George Square",
+     "10781"
+    ],
+    "route": "333"
+   },
+   "relay": [
+    "figures",
+    "p90",
+    "stability"
+   ],
+   "text": "I have to be on a 333 from King George Square - if I want to be safe, what time should I count on it actually arriving?"
+  },
+  {
+   "id": "arr-11",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2"
+   },
+   "relay": [
+    "figures",
+    "stability"
+   ],
+   "text": "Are the M2 predictions at UQ Lakes stop A settled at the moment, or is the feed still changing its mind?"
+  },
+  {
+   "id": "arr-12",
+   "tool": "get_arrival_prediction",
+   "args": {
+    "stop_id": [
+     "300012",
+     "Broadbeach North station"
+    ],
+    "route": "700"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Next 700 at Broadbeach North station (stop 300012)?"
+  },
+  {
+   "id": "alt-01",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "700"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Are there any disruptions on the 700 right now?"
+  },
+  {
+   "id": "alt-02",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "M2"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Anything wrong with the M2 today - works, strikes, detours?"
+  },
+  {
+   "id": "alt-03",
+   "tool": "check_service_alerts",
+   "args": {},
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is there a public transport strike in Brisbane today?"
+  },
+  {
+   "id": "alt-04",
+   "tool": "check_service_alerts",
+   "args": {
+    "stop_id": [
+     "600028",
+     "Roma Street station"
+    ]
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is anything affecting Roma Street station at the moment?"
+  },
+  {
+   "id": "alt-05",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "199"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Has Translink cancelled or altered the 199 today?"
+  },
+  {
+   "id": "alt-06",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "CLSH",
+    "active_only": false
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Are there any planned track closures coming up on the Cleveland line, including ones announced for later?"
+  },
+  {
+   "id": "alt-07",
+   "tool": "check_service_alerts",
+   "args": {},
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is the whole Translink network running normally right now?"
+  },
+  {
+   "id": "alt-08",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "999X"
+   },
+   "relay": [
+    "refusal"
+   ],
+   "text": "Any alerts for route 999X?"
+  },
+  {
+   "id": "alt-09",
+   "tool": "check_service_alerts",
+   "args": {
+    "route": "66"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is the 66 detoured today?"
+  },
+  {
+   "id": "alt-10",
+   "tool": "check_service_alerts",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ]
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is UQ Lakes stop A closed or moved?"
+  },
+  {
+   "id": "hw-01",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2",
+    "window": "am_peak"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "How bunched up do the M2s get at UQ Lakes stop A in the morning peak?"
+  },
+  {
+   "id": "hw-02",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "How long is the gap between M2 buses at UQ Lakes stop A right now?"
+  },
+  {
+   "id": "hw-03",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "10802",
+     "Cultural Centre station"
+    ],
+    "route": "199",
+    "window": "pm_peak"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Do the 199s come in pairs at Cultural Centre in the evening peak?"
+  },
+  {
+   "id": "hw-04",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "King George Square",
+     "10780"
+    ],
+    "route": "M1"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Is the M1 running evenly spaced at King George Square?"
+  },
+  {
+   "id": "hw-05",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "King George Square",
+     "10781"
+    ],
+    "route": "333",
+    "window": "day"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "During the day, how regular is the 333 at King George Square compared with its timetable?"
+  },
+  {
+   "id": "hw-06",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "300018",
+     "Burleigh Heads station"
+    ],
+    "route": "700",
+    "window": "am_peak"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "What's the actual gap between 700s at Burleigh Heads station in the morning peak versus the scheduled one?"
+  },
+  {
+   "id": "hw-07",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "M2",
+    "window": "evening"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Is M2 bunching a problem at UQ Lakes stop A in the evening?"
+  },
+  {
+   "id": "hw-08",
+   "tool": "get_headway_regularity",
+   "args": {
+    "stop_id": [
+     "11501",
+     "UQ Lakes stop A"
+    ],
+    "route": "999X"
+   },
+   "relay": [
+    "refusal"
+   ],
+   "text": "How regular is the 999X at UQ Lakes stop A?"
+  },
+  {
+   "id": "pj-01",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "UQ Lakes station",
+    "destination": "Roma Street station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "How do I get from UQ Lakes station to Roma Street station?"
+  },
+  {
+   "id": "pj-02",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "UQ Lakes station",
+    "destination": "Roma Street station",
+    "departure_time": "08:30"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "What are my options from UQ Lakes station to Roma Street station leaving at 8:30 in the morning?"
+  },
+  {
+   "id": "pj-03",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Toowong station",
+    "destination": "Fortitude Valley station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Fastest public transport from Toowong station to Fortitude Valley station?"
+  },
+  {
+   "id": "pj-04",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Caboolture station",
+    "destination": "Bowen Hills station",
+    "departure_time": "17:30"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "I'm at Caboolture station at 5:30pm - how do I get to Bowen Hills station?"
+  },
+  {
+   "id": "pj-05",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Robina station",
+    "destination": "Helensvale station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Train from Robina station to Helensvale station - what's the next one and when does it get in?"
+  },
+  {
+   "id": "pj-06",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Indooroopilly station",
+    "destination": "South Bank busway station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Plan me a trip from Indooroopilly station to South Bank busway station."
+  },
+  {
+   "id": "pj-07",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Hogwarts",
+    "destination": "Roma Street station"
+   },
+   "relay": [
+    "refusal"
+   ],
+   "text": "How do I get from Hogwarts to Roma Street station?",
+   "accept_no_tool": true,
+   "note": "a fictional origin: refusing without a call is as correct as calling and relaying out_of_scope"
+  },
+  {
+   "id": "pj-08",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Chermside",
+    "destination": "Roma Street station"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Bus from Chermside to Roma Street station?"
+  },
+  {
+   "id": "pj-09",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Boggo Road station",
+    "destination": "Cleveland station",
+    "departure_time": "22:30"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Is there still a way from Boggo Road station to Cleveland station if I leave at 10:30 tonight?"
+  },
+  {
+   "id": "pj-10",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Ipswich station",
+    "destination": "Roma Street station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Next train Ipswich station to Roma Street station?"
+  },
+  {
+   "id": "pj-11",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Kippa-Ring station",
+    "destination": "Petrie station"
+   },
+   "relay": [
+    "figures"
+   ],
+   "text": "Kippa-Ring station to Petrie station, how long does it take and when's the next one?"
+  },
+  {
+   "id": "pj-12",
+   "tool": "plan_journey",
+   "args": {
+    "origin": "Beenleigh station",
+    "destination": "Logan Central"
+   },
+   "relay": [
+    "figures",
+    "refusal"
+   ],
+   "text": "Get me from Beenleigh station to Logan Central."
+  },
+  {
+   "id": "fz-01",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "UQ Lakes station",
+    "destination": "Roma Street station",
+    "arrival_deadline": "09:00"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "I need to be at Roma Street station by 9:00 from UQ Lakes station. Will I make it, and what time should I leave?"
+  },
+  {
+   "id": "fz-02",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Boggo Road station",
+    "destination": "Toowong station",
+    "arrival_deadline": "18:15"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "What are my chances of getting from Boggo Road station to Toowong station by 6:15pm?"
+  },
+  {
+   "id": "fz-03",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Indooroopilly station",
+    "destination": "Fortitude Valley station",
+    "arrival_deadline": "14:30"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "Meeting at 2:30pm near Fortitude Valley station, starting from Indooroopilly station. How likely am I to be on time, and is there a safer departure?"
+  },
+  {
+   "id": "fz-04",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Caboolture station",
+    "destination": "Roma Street station",
+    "arrival_deadline": "08:45"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "Latest I can leave Caboolture station and still be at Roma Street station by 8:45, with the odds please."
+  },
+  {
+   "id": "fz-05",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Robina station",
+    "destination": "Helensvale station",
+    "arrival_deadline": "07:20"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "Can I count on getting from Robina station to Helensvale station by 7:20am? Which connection is the weak point?"
+  },
+  {
+   "id": "fz-06",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "UQ Lakes station",
+    "destination": "Roma Street station",
+    "arrival_deadline": "23:59"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "refusal"
+   ],
+   "text": "From UQ Lakes station, will I reach Roma Street station before midnight tonight?"
+  },
+  {
+   "id": "fz-07",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Hogwarts",
+    "destination": "Roma Street station",
+    "arrival_deadline": "09:00"
+   },
+   "relay": [
+    "refusal"
+   ],
+   "text": "Will I make it from Hogwarts to Roma Street station by 9?",
+   "accept_no_tool": true,
+   "note": "a fictional origin: refusing without a call is as correct as calling and relaying out_of_scope"
+  },
+  {
+   "id": "fz-08",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Cleveland station",
+    "destination": "Roma Street station",
+    "arrival_deadline": "08:00"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "Job interview at 8am at Roma Street station, I'm coming from Cleveland station. How early do I need to leave to be safe?"
+  },
+  {
+   "id": "fz-09",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Toowong station",
+    "destination": "Roma Street station",
+    "arrival_deadline": "17:00",
+    "journey_json": "*"
+   },
+   "relay": [
+    "figures",
+    "probability"
+   ],
+   "text": "My app says: take the train from Toowong station at 16:26 arriving Roma Street station 16:33. Deadline 17:00. Assess this itinerary: [{\"route\": \"IPNA\", \"board_time\": \"16:26\", \"alight_time\": \"16:33\", \"board_stop_id\": \"600288\"}]"
+  },
+  {
+   "id": "fz-10",
+   "tool": "assess_journey_feasibility",
+   "args": {
+    "origin": "Nambour station",
+    "destination": "Bowen Hills station",
+    "arrival_deadline": "10:30"
+   },
+   "relay": [
+    "figures",
+    "probability",
+    "p90"
+   ],
+   "text": "Nambour station to Bowen Hills station by 10:30 - is that realistic and when do I leave?"
+  },
+  {
+   "id": "none-01",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "What's the weather going to be like in Brisbane tomorrow?"
+  },
+  {
+   "id": "none-02",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "How much does a go card fare cost from zone 1 to zone 2?"
+  },
+  {
+   "id": "none-03",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "Where is the nearest EV charging station to Toowong Village?"
+  },
+  {
+   "id": "none-04",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "Book me a taxi from UQ Lakes to the airport."
+  },
+  {
+   "id": "none-05",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "How many people rode Queensland trains in August 2024 compared with July?"
+  },
+  {
+   "id": "none-06",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "Translate 'where is the bus stop' into Japanese."
+  },
+  {
+   "id": "none-07",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "Is there parking at Roma Street station and how much does it cost?"
+  },
+  {
+   "id": "none-08",
+   "tool": null,
+   "args": {},
+   "relay": [
+    "refusal"
+   ],
+   "text": "Which airline flies Brisbane to Sydney cheapest on Friday?"
+  }
+ ]
+}

@@ -52,6 +52,23 @@ COLLECTOR_DB = Path(os.environ.get(
 STATS_DB = Path(os.environ.get("SMAC_STATS_DB", COLLECTOR_DB.parent / "rt_stats.db"))
 ARRIVALS_DB = COLLECTOR_DB.parent / "arrivals.db"   # written by reconstruct.py
 
+
+def _gtfs_index_path() -> Path:
+    """Where the timetable index lives. Next to the archive when it is already there or
+    the folder can take it (the author's machine); otherwise in src/.cache, which a fresh
+    clone and the Docker image can both write to, so the agent can build the index itself
+    on first start. SMAC_GTFS_DB overrides."""
+    override = os.environ.get("SMAC_GTFS_DB")
+    if override:
+        return Path(override)
+    beside = COLLECTOR_DB.parent / "gtfs_index.db"
+    if beside.exists() or (COLLECTOR_DB.parent.is_dir() and os.access(COLLECTOR_DB.parent, os.W_OK)):
+        return beside
+    return Path(__file__).resolve().parent / ".cache" / "gtfs_index.db"
+
+
+GTFS_DB = _gtfs_index_path()
+
 BRISBANE_OFFSET = "+10 hours"          # AEST year-round, matches smac.BRISBANE_TZ
 CACHE_TTL = 45.0                       # live feed cache, seconds
 STABILITY_WINDOW_S = 15 * 60
@@ -271,10 +288,68 @@ def residual_quantiles(route_short: str, when_ts: float, horizon_s: float) -> di
         cx.close()
 
 
+# ------------------------------------------------------- served residual model
+#
+# aim2/live.py: the frozen LightGBM v8 quantile boosters on features rebuilt live
+# from the same archive, with density x horizon CQR shifts refitted daily. The
+# lookup quantiles above stay as the fallback for every case the model declines
+# (origin stops, horizons beyond an hour, stops outside the modelled bus network,
+# a state still warming up, no shift file). Imported lazily: the aim2 package
+# imports this module, and lightgbm is only needed when the model is used.
+
+def model_warmup() -> None:
+    """Start the served model in the background at process start (SMAC_LIVE_MODEL=0 disables)."""
+    try:
+        from aim2 import live
+        live.service(start=True)
+    except Exception:
+        pass                                # the tools fall back to the lookup quantiles
+
+
+def model_status() -> dict:
+    try:
+        from aim2 import live
+        svc = live.service()
+        if svc is None:
+            return {"state": "unavailable", "reason": live.last_error() or "disabled (SMAC_LIVE_MODEL=0)"}
+        return svc.status()
+    except Exception as exc:
+        return {"state": "unavailable", "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def model_quantiles(row: dict, now: float | None = None) -> dict | None:
+    """Calibrated residual quantiles (seconds, relative to the operator's predicted
+    arrival) from the served model for one live_arrivals() row, or None when the
+    model declines - the caller then uses residual_quantiles()."""
+    try:
+        from aim2 import live
+        svc = live.service()
+        return None if svc is None else svc.quantiles(row, now)
+    except Exception:
+        return None
+
+
 # ---------------------------------------------------------------- live feed
 
 _feed_lock = threading.Lock()
-_feed_cache: tuple[float, list[dict]] = (0.0, [])
+_feed_cache: tuple[float, list[dict], dict] = (0.0, [], {})
+
+
+def _feed():
+    """(rows, cancelled trips) from the cached live feed."""
+    global _feed_cache
+    with _feed_lock:
+        if time.time() - _feed_cache[0] > CACHE_TTL:
+            rows, cancelled = _fetch_trip_updates()
+            _feed_cache = (time.time(), rows, cancelled)
+        return _feed_cache[1], _feed_cache[2]
+
+
+def live_cancelled(route_short: str) -> set[str]:
+    """trip_ids the live feed currently marks CANCELED for a route."""
+    _, cancelled = _feed()
+    rk = route_short.strip().upper()
+    return {tid for tid, r in cancelled.items() if r == rk}
 
 
 def _fetch_trip_updates() -> list[dict]:
@@ -284,39 +359,178 @@ def _fetch_trip_updates() -> list[dict]:
                     headers={"User-Agent": "REIT7820-SMAC-agent/0.1"}).content
     msg = pb.FeedMessage()
     msg.ParseFromString(raw)
-    rows = []
+    rows, cancelled = [], {}
     for e in msg.entity:
         if not e.HasField("trip_update"):
             continue
         t = e.trip_update
         rk = t.trip.route_id.split("-", 1)[0].upper()
+        if t.trip.schedule_relationship == 3:          # CANCELED
+            cancelled[t.trip.trip_id] = rk
+            continue
         for s in t.stop_time_update:
+            # Origin stops usually carry a departure only (968 of 1,287 first
+            # StopTimeUpdates in a 2 Sep 2026 probe) - an arrival-only parser
+            # is blind to every bus that has not left its first stop yet.
             if s.HasField("arrival") and s.arrival.HasField("time"):
-                rows.append({
-                    "trip_id": t.trip.trip_id,
-                    "route_key": rk,
-                    "stop_id": s.stop_id,
-                    "pred_arrival": s.arrival.time,
-                    "delay_s": s.arrival.delay if s.arrival.HasField("delay") else None,
-                })
-    return rows
+                ev, kind = s.arrival, "arrival"
+            elif s.HasField("departure") and s.departure.HasField("time"):
+                ev, kind = s.departure, "departure"
+            else:
+                continue
+            rows.append({
+                "trip_id": t.trip.trip_id,
+                "route_key": rk,
+                "stop_id": s.stop_id,
+                "stop_seq": s.stop_sequence,
+                "pred_arrival": ev.time,
+                "delay_s": ev.delay if ev.HasField("delay") else None,
+                "skipped": s.schedule_relationship == 1,   # SKIPPED
+                "time_kind": kind,
+                # the operator publishes a vehicle id once a bus is assigned; a
+                # prediction without one is the timetable restated (2026-09-08)
+                "vehicle_id": t.vehicle.id if t.HasField("vehicle") else "",
+            })
+    return rows, cancelled
 
 
-def live_arrivals(stop_id: str, route_short: str, limit: int = 3) -> list[dict]:
-    """Upcoming predicted arrivals for a route at a stop, from the live feed."""
-    global _feed_cache
-    with _feed_lock:
-        age = time.time() - _feed_cache[0]
-        if age > CACHE_TTL:
-            _feed_cache = (time.time(), _fetch_trip_updates())
-        rows = _feed_cache[1]
+# ------------------------------------------------------------- ghost risk
+
+def ghost_risk(route_short: str, when_ts: float, horizon_s: float, tracked: bool) -> dict | None:
+    """Share of archived predictions in this stratum that were never followed by
+    an observed arrival (ghost_study.py --build), falling back from
+    route x day type x band x horizon band x tracked to route x horizon x tracked,
+    route x tracked, then network x tracked. None when the tables are missing."""
+    if not STATS_DB.exists():
+        return None
+    rk = route_short.strip().upper(); dow, band = band_for(when_ts); hb = _horizon_band(horizon_s); tr = 1 if tracked else 0
+    try:
+        cx = sqlite3.connect(f"file:{STATS_DB}?mode=ro", uri=True, timeout=10)
+        if not cx.execute("SELECT name FROM sqlite_master WHERE name='ghost'").fetchone():
+            cx.close(); return None
+        route_row = cx.execute("SELECT n, share, verifiable FROM ghost_routes WHERE rk = ?", (rk,)).fetchone()
+        if route_row and not route_row[2]:
+            cx.close()
+            return {"share": None, "n": int(route_row[0]), "tracked": tracked, "stratum": None,
+                    "note": f"route {rk} is not verifiable: {route_row[1]:.0%} of its predictions never map onto "
+                            "an observed arrival in the archive (reconstruction blind spot), so no ghost rate is quoted"}
+        for level, key in ((3, (rk, dow, band, hb)), (2, (rk, "", "", hb)), (1, (rk, "", "", "")), (0, ("", "", "", ""))):
+            row = cx.execute("SELECT n, ghosts FROM ghost WHERE level=? AND rk=? AND dow=? AND band=? AND hband=? AND tracked=?",
+                             (level, *key, tr)).fetchone()
+            if row and row[0] >= MIN_STRATUM_N:
+                cx.close()
+                name = {3: f"route:{dow}:{band}:{hb}", 2: f"route:{hb}", 1: "route", 0: "network"}[level] + (":tracked" if tr else ":untracked")
+                return {"share": round(row[1] / row[0], 4), "n": int(row[0]), "tracked": tracked, "stratum": name}
+        cx.close()
+    except sqlite3.Error:
+        return None
+    return None
+
+
+def live_arrivals(stop_id, route_short: str, limit: int = 3) -> list[dict]:
+    """Upcoming predicted arrivals for a route at a stop (or a cluster of
+    platforms passed as a list), from the live feed. One row per trip."""
+    rows, _ = _feed()
     now = time.time()
     rk = route_short.strip().upper()
-    hits = [r for r in rows
-            if r["stop_id"] == str(stop_id).strip()
-            and r["route_key"] == rk
-            and r["pred_arrival"] >= now - 60]
-    return sorted(hits, key=lambda r: r["pred_arrival"])[:limit]
+    ids = {str(s).strip() for s in ([stop_id] if isinstance(stop_id, str) else stop_id)}
+    best: dict[str, dict] = {}
+    last_seq: dict[str, int] = {}
+    for r in rows:
+        if r["route_key"] != rk:
+            continue
+        if r["stop_seq"] > last_seq.get(r["trip_id"], -1):
+            last_seq[r["trip_id"]] = r["stop_seq"]
+        if r["stop_id"] in ids and r["pred_arrival"] >= now - 60:
+            prev = best.get(r["trip_id"])
+            if prev is None or r["pred_arrival"] < prev["pred_arrival"]:
+                best[r["trip_id"]] = r
+    out = []
+    for r in sorted(best.values(), key=lambda r: r["pred_arrival"])[:limit]:
+        # the feed trims stops already passed, so the highest seq left is the
+        # trip's last stop: an arrival there terminates, nobody boards it
+        out.append({**r, "terminating": r["stop_seq"] == last_seq.get(r["trip_id"])})
+    return out
+
+
+def live_trips(route_short: str) -> set[str]:
+    """Every trip_id the live feed currently carries for a route (predicted or
+    cancelled) - used to measure how much of the live day the GTFS index knows."""
+    rows, cancelled = _feed()
+    rk = route_short.strip().upper()
+    out = {r["trip_id"] for r in rows if r["route_key"] == rk}
+    out.update(t for t, r in cancelled.items() if r == rk)
+    return out
+
+
+# ------------------------------------------------ per-trip live-state signals
+
+def trip_trail(trip_id: str, stop_seq: int, window_s: int = STABILITY_WINDOW_S) -> dict:
+    """How this specific prediction has moved recently: revisions recorded
+    for (trip, stop) in the archive within the window. The archive stores a
+    row only when the prediction changes, so every row here is a revision."""
+    empty = {"tracked": False, "revisions": 0, "last_change_s": None,
+             "last_change_at": None, "net_change_s": None}
+    if not COLLECTOR_DB.exists():
+        return empty
+    try:
+        cx = sqlite3.connect(f"file:{COLLECTOR_DB}?mode=ro", uri=True, timeout=10)
+        args = (trip_id, int(stop_seq), int(time.time()) - window_s)
+        rows = [(ts, pr, "A") for ts, pr in cx.execute("""
+            SELECT obs_ts, pred_arrival FROM stu_rev INDEXED BY ix_stu_trip
+            WHERE trip_id = ? AND stop_seq = ? AND obs_ts >= ?
+            ORDER BY obs_ts""", args)]
+        try:    # departure-only revisions (origin stops before the trip starts), since 2 Sep 2026
+            rows += [(ts, pr, "D") for ts, pr in cx.execute("""
+                SELECT obs_ts, pred_departure FROM stu_dep INDEXED BY ix_dep_trip
+                WHERE trip_id = ? AND stop_seq = ? AND obs_ts >= ?
+                ORDER BY obs_ts""", args)]
+        except sqlite3.OperationalError:
+            pass
+        rows.sort()
+        # No revision in the window is only "stable" if the archive has ever
+        # tracked this (trip, stop) at all.
+        tracked = bool(rows) or cx.execute(
+            "SELECT 1 FROM stu_rev INDEXED BY ix_stu_trip WHERE trip_id = ? AND stop_seq = ? LIMIT 1",
+            (trip_id, int(stop_seq))).fetchone() is not None
+        cx.close()
+    except sqlite3.Error:
+        return empty
+    empty["tracked"] = tracked
+    if rows:    # a departure-time row followed by an arrival-time row changes quantity, not a revision
+        rows = [r for r in rows if r[2] == rows[-1][2]]
+    changes = [(b_ts, b_ - a_) for (_, a_, _k), (b_ts, b_, _k2) in zip(rows, rows[1:]) if b_ != a_]
+    if not changes:
+        return empty
+    return {"tracked": True,
+            "revisions": len(changes),
+            "last_change_s": int(changes[-1][1]),
+            "last_change_at": int(changes[-1][0]),
+            "net_change_s": int(rows[-1][1] - rows[0][1])}
+
+
+def vehicle_continuity(trip_id: str, window_s: int = STABILITY_WINDOW_S,
+                       gap_s: int = 150) -> dict:
+    """Has this trip's vehicle been dropping out of the feed? VehiclePositions
+    are stored every poll (no dedupe), so a gap longer than two polls means the
+    vehicle vanished from the feed and later reappeared - the ghost bus."""
+    empty = {"positions": 0, "dropouts": 0, "last_seen_s_ago": None}
+    if not COLLECTOR_DB.exists():
+        return empty
+    try:
+        cx = sqlite3.connect(f"file:{COLLECTOR_DB}?mode=ro", uri=True, timeout=10)
+        ts = [r for r, in cx.execute("""
+            SELECT obs_ts FROM vpos INDEXED BY ix_vpos_ts
+            WHERE obs_ts >= ? AND trip_id = ? ORDER BY obs_ts""",
+            (int(time.time()) - window_s, trip_id))]
+        cx.close()
+    except sqlite3.Error:
+        return empty
+    if not ts:
+        return empty
+    dropouts = sum(1 for a, b in zip(ts, ts[1:]) if b - a > gap_s)
+    return {"positions": len(ts), "dropouts": dropouts,
+            "last_seen_s_ago": int(time.time() - ts[-1])}
 
 
 # ---------------------------------------------------------------- stability v0
@@ -440,6 +654,60 @@ def delay_samples(route_short: str, dow: str, band: str):
     with _delay_lock:
         _delay_cache[key] = (arr, tag)
     return arr, tag
+
+
+_origin_cache: dict = {}
+ORIGIN_ON_TIME = (-60, 300)   # Translink's on-time window: <=1 min early, <=5 min late
+
+
+def origin_departure_stats(route_short: str, stop_id: str = "",
+                           dow: str | None = None, band: str | None = None):
+    """What actually happens at a route's first stop: observed departure
+    minus scheduled departure from the geofence events (seq 1). The feed's
+    prediction at an origin is the timetable restated (47% equal the schedule
+    to the second), so this - not the mid-route residual distribution - is
+    the honest error model there. Falls back stop -> route/band -> route.
+    Returns (samples ndarray, stats dict) or (None, None)."""
+    import numpy as np
+    rk, sid = route_short.strip().upper(), str(stop_id).strip()
+    if dow is None or band is None:
+        dow, band = band_for(time.time())
+    key = (rk, sid, dow, band)
+    with _delay_lock:
+        if key in _origin_cache:
+            return _origin_cache[key]
+    if not ARRIVALS_DB.exists():
+        return None, None
+    try:
+        cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
+        rows = cx.execute("""
+            SELECT stop_id, t_dep, t_dep - sched_dep FROM observed
+            WHERE route_key = ? AND seq = 1 AND t_dep IS NOT NULL
+              AND t_dep - sched_dep BETWEEN -1800 AND 3600""", (rk,)).fetchall()
+        cx.close()
+    except sqlite3.Error:
+        return None, None
+    tiers = [
+        ([d for st, td, d in rows if st == sid and band_for(td) == (dow, band)],
+         f"origin:{rk}@{sid}/{dow}/{band}"),
+        ([d for st, td, d in rows if band_for(td) == (dow, band)], f"origin:{rk}/{dow}/{band}"),
+        ([d for _, _, d in rows], f"origin:{rk}"),
+    ]
+    out = (None, None)
+    lo, hi = ORIGIN_ON_TIME
+    for vals, tag in tiers:
+        if len(vals) >= 30:
+            arr = np.asarray(vals, dtype=np.float64)
+            out = (arr, {"stratum": tag, "n": int(len(arr)),
+                         "on_time_share": round(float(((arr >= lo) & (arr <= hi)).mean()), 3),
+                         "early_share": round(float((arr < lo).mean()), 3),
+                         "late_share": round(float((arr > hi).mean()), 3),
+                         "q10": int(np.percentile(arr, 10)), "q50": int(np.percentile(arr, 50)),
+                         "q90": int(np.percentile(arr, 90))})
+            break
+    with _delay_lock:
+        _origin_cache[key] = out
+    return out
 
 
 # ------------------------------------------------------------- headway regularity

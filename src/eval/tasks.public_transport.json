@@ -1,18 +1,17 @@
 [
   {
-    "prompt": "When does the next 700 reach Broadbeach North station, and how much should I trust that time?",
+    "prompt": "When does the next 700 reach Burleigh Heads station, and how much should I trust that time?",
     "tools": [
       {
         "name": "get_arrival_prediction",
         "input": {
-          "stop_id": "300012",
+          "stop_id": "Burleigh Heads station",
           "route": "700"
         }
       }
     ],
     "output": {
-      "stop_id": "300012",
-      "stop_name": "Broadbeach North",
+      "stop_name": "Burleigh Heads station",
       "route": "700"
     }
   },
@@ -119,14 +118,14 @@
     }
   },
   {
-    "prompt": "How do I get from UQ Lakes to Roma Street station, leaving Friday 8:30am?",
+    "prompt": "How do I get from UQ Lakes to Roma Street station, leaving at 8:30 this morning?",
     "tools": [
       {
         "name": "plan_journey",
         "input": {
           "origin": "UQ Lakes",
           "destination": "Roma Street station",
-          "departure_time": "2026-08-28T08:30:00+10:00"
+          "departure_time": "08:30"
         }
       }
     ],

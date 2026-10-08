@@ -1,172 +1,138 @@
-# REIT7820 - Smart Mobility Agent Collective
+# smac-pt-reliability - a public transport agent that says how sure it is
 
-Your starter kit. Three agent skeletons, one per domain, already wired to speak
-MCP over Streamable HTTP and already fetching real Queensland open data. Pick the
-one for your domain, change two lines, and it serves. The tools are yours to
-build.
+An MCP server for the REIT7820 Smart Mobility Agent Collective. It answers questions
+about South East Queensland buses from Translink's live GTFS-Realtime feed and
+timetable, and it is built around one idea: the operator's arrival time is a single
+number that is often wrong, so every answer here carries a calibrated range, a
+stability score, a no-show risk and, where a journey is involved, a simulated
+probability of making it. Five tools, one `health`, every response with `sources`.
+
+| tool | what it answers |
+|---|---|
+| `get_arrival_prediction` | when the next buses of a route reach a stop: the operator's time, a p10/p50/p90 range, how unstable the prediction is, whether the vehicle is reporting, the ghost risk, and how full the bus usually is |
+| `check_service_alerts` | current disruption notices for a route or stop, and network-wide ones |
+| `get_headway_regularity` | scheduled against observed headway, bunching, and the live gaps right now |
+| `plan_journey` | timetable itineraries between two places, with transfers |
+| `assess_journey_feasibility` | the probability of arriving by a deadline, from a Monte Carlo over observed delays, and a safer departure if there is one |
+
+## Files
 
 ```
-src/                            the kit - this is where you work
-  agents/
-    charging.py                 EV Charging agent            -> :8000
-    public_transport.py         Public Transport agent       -> :8001
-    policy.py                   Policy & Patronage agent     -> :8002
-  eval/
-    tasks.charging.json         your evaluation cases, one file per domain
-    tasks.public_transport.json
-    tasks.policy.json
-    run_eval.py                 the runner. Don't edit
-  smac.py                       identity checks, respond(), @guard. Read once
-  common.py                     health and geocode_place, shared by every agent
-  data.py                       open-data fetching, cached
-  llm.py                        one ask() for the Claude API
-  preflight.py                  checks your Python, dependencies, keys, datasets
-  descriptions.md               your v1/v2 tool descriptions - a submission
-  pyproject.toml                dependencies
-  README.md                     what to change, and in what order
-
-application/                    a console that calls your agent the way the
-  ui.py                         Orchestrator will - discovers tools at runtime
-  index.html                    and lets a model choose between them
-  queries.py                    the questions the console offers
-
-docker/
-  compose.yml                   four services: three agents and the console
-  Dockerfile                    one image, four commands
-  .env                          YOUR KEYS GO HERE. git-ignored, never committed
-
-docs/
-  datasets.md                   open datasets, with licences and gotchas
-  eval-schema.md                the evaluation format, shared across the cohort
-
-REIT7820_mcp_spec_v1.0.1.md     the contract your agent must satisfy
-REIT7820_theme_agent_collective.md
+src/agents/public_transport.py      the agent: five tools and health
+src/crowding.py                     the crowding field of the arrival tool
+src/router.py, src/rtdata.py        timetable (RAPTOR) and the live-feed / archive layer
+src/reconstruct.py                  GTFS index and the geofence arrival reconstruction
+src/descriptions.md                 v1 and v2 tool descriptions with the evidence behind each change
+src/eval/tasks.public_transport.json  evaluation cases
+src/aim2/, src/aim3/                the research layer: residual quantile models, calibration, the description ablation
+application/                        the console that calls the agent the way the Orchestrator will
+smac-handshake-test/                the conformance test from the course, unchanged
+handshake_report.json               the latest passing report (the proof the course reads)
+prompt.txt                          a question for ask.py
+docs/, review/                      the spec, data notes and the review console
 ```
 
-## Run it
+## Setup
 
-Everything runs in Docker. Nothing to install locally, no virtual environment,
-no Python version to match.
+Install Docker Desktop. Copy `.env.example` to `.env` at the repository root and fill in
+the two required keys:
 
 ```bash
-docker compose -f docker/compose.yml up --build      # first run builds, ~30s
-open http://localhost:8080                           # macOS; or just visit the URL
+ANTHROPIC_API_KEY=...
+WANDB_API_KEY=...
 ```
 
-Four containers start from one image: your three agents on ports 8000 to 8002,
-and the console on 8080. The console waits for all three agents to answer a
-health probe, so it never opens showing offline agents.
+Nothing starts without a working `ANTHROPIC_API_KEY`; the evaluation also needs
+`WANDB_API_KEY`. The other variables in `.env.example` are optional and documented there.
 
-You only need the one for your own domain:
+## Run
 
 ```bash
-docker compose -f docker/compose.yml up charging     # just this one, no console
+docker compose up -d --build        # the agent on :8000, the console on :8080
+open http://localhost:8080
+docker compose logs -f public_transport
 ```
 
-They answer immediately, but they answer nothing useful yet: each has a single
-stub tool that declines. That is the floor - your agent is running and
-conformant before you have written a line, so the first thing you build is a
-tool, not a server.
+On the first start the agent downloads Translink's GTFS package (28 MB) and builds its
+timetable index, which takes about ten seconds; the log says so. After that it serves
+from the live feed and the timetable.
 
-To stop:
+To run without Docker:
 
 ```bash
-docker compose -f docker/compose.yml down            # add -v to discard cached datasets
+cd src && python -m venv .venv && .venv/bin/pip install -e . && cd ..
+set -a; source .env; set +a
+cd src && PORT=8000 .venv/bin/python agents/public_transport.py
 ```
 
-### Your API keys
+## Data
 
-Two, both your own. Put them in `docker/.env`:
+Everything the tools need to answer a question is fetched on demand: the live feed, the
+timetable, the alerts. Two things live outside the repository and are optional:
+
+- the author's GTFS-RT revision archive (`seq_rt.db`, 19 GB, collected since 18 Aug 2026)
+  with its residual statistics and reconstructed arrivals, mounted at `/rtdata`;
+- the served residual quantile model and its daily calibration shifts, mounted at `/aim2`.
+
+Set `SMAC_RT_DIR` and `SMAC_AIM2_DIR` in `.env` to mount them. Without them the agent
+starts and passes the handshake; the arrival range then comes from the timetable and the
+live feed alone, `interval_method` and `health` say what is unavailable, and the crowding,
+ghost-risk and feasibility fields degrade to what the timetable supports. The archive is
+available on request for the course staff.
+
+## Handshake test
 
 ```bash
-ANTHROPIC_API_KEY=...        # your agent runs on the Claude API
-WANDB_API_KEY=...            # for logging your evaluation runs
-WANDB_ENTITY=your-team       # optional
-WANDB_PROJECT=your-project   # optional, defaults to reit7820-eval
+docker compose run --rm handshake
 ```
+
+Runs the six checks from the spec against the running agent, with one valid call per tool
+from `smac-handshake-test/examples.json`, and writes `handshake_report.json` at the
+repository root. The committed report is from 8 Oct 2026: all six checks passed, slowest
+call 4.5 s against a 45 s limit. Without Docker:
 
 ```bash
-docker compose -f docker/compose.yml up -d           # restart to pick them up
+python -m venv .venv-handshake && .venv-handshake/bin/pip install -r smac-handshake-test/requirements.txt
+cd smac-handshake-test && ../.venv-handshake/bin/python handshake.py http://localhost:8000/mcp --examples examples.json --json ../handshake_report.json
 ```
 
-**`docker/.env`, not the repository root** - Compose reads `.env` from the
-directory holding the compose file. It is git-ignored, and a key must never be
-committed.
-
-Without a Claude key everything still runs: your tools return their computed
-facts, and only the written commentary is skipped. The W&B key is only needed
-when you log an evaluation run.
-
-### Check your setup
+## Evaluate
 
 ```bash
-docker compose -f docker/compose.yml exec charging python /app/src/preflight.py --fetch
+docker compose exec public_transport python eval/run_eval.py --tasks eval/tasks.public_transport.json
 ```
 
-Verifies the Python version, the dependencies, your API key and every dataset,
-then downloads them so nothing is fetched cold in front of an audience. Drop
-`--fetch` for a check that downloads nothing.
+Twelve cases: the expected tool, its arguments and time-independent facts about the
+output (stop names, route keys, out-of-scope reasons, the presence of `sources`). Every run
+is logged to W&B. 12 of 12 pass on 8 Oct 2026.
 
-## The console
-
-Pick a domain, pick a question, press Run. Each run shows, in order: which tool
-was selected on which agent and one sentence on why, the arguments it was given,
-what came back, and the answer in prose.
-
-**Nothing is hardcoded to a domain.** The console connects over Streamable HTTP,
-calls `tools/list`, and gets back names, descriptions and parameter
-descriptions. That is all the router ever sees — the same thing the Showcase
-Orchestrator will see. A well described tool gets called and a vague one does
-not, which is why description quality is graded.
-
-The **Router model** menu picks which Claude tier chooses the tools. It is
-separate from the model your agent uses for its own prose: at the Showcase the
-Orchestrator's model is not yours to choose, and this is where you see the
-difference a router makes.
-
-Without a Claude key the console still runs, routing from each question's
-scripted plan and labelling it as such on screen.
-
-## The three domains
-
-| Domain | Your file | Port | Data |
-|---|---|---|---|
-| EV Charging | `agents/charging.py` | 8000 | Queensland Electric Super Highway stations, CC BY 4.0 |
-| Public Transport | `agents/public_transport.py` | 8001 | Translink SEQ GTFS, 13,098 stops and 926 routes, CC BY 4.0 |
-| Policy & Patronage | `agents/policy.py` | 8002 | Translink monthly patronage, 116 months, CC BY 3.0 |
-
-These are three separate servers, not one agent with nine tools. The domain is
-part of your agent's name, and that constraint is what lets the Collective
-compose at the Showcase instead of one agent doing everything.
-
-## What you are building
-
-An MCP server that the Orchestrator can discover and call. It never reads your
-code - deciding whether to call you, it sees only your tool names, your
-descriptions, and your parameter schemas. A well described tool gets called and
-a vague one does not, which is why description quality is graded.
-
-Three things your agent must get right:
-
-- **Cite your sources.** Every response carries the dataset or API behind it.
-- **Decline honestly.** A question outside your coverage gets a structured
-  refusal, not an invented answer. Refusals are correct answers.
-- **Compute your facts.** Numbers come from your code, never from a model. A
-  figure you cannot trace to your data cannot be checked against ground truth.
-
-### Proving it works
-
-Your evaluation is yours to author: the questions, the tools you expect called,
-and the answers you derived from the dataset yourself.
+## Ask your agent anything
 
 ```bash
-docker compose -f docker/compose.yml exec charging \
-  python /app/src/eval/run_eval.py \
-  --tasks /app/src/eval/tasks.charging.json --wandb
+docker compose exec -T public_transport python ask.py < prompt.txt
 ```
 
-`--wandb` logs the run to your own Weights & Biases project, so runs sit side by
-side and you can see what a change did rather than asserting it. The spec
-requires those runs to be logged and the project linked in your report.
+## Choose the model
 
-Full detail, and what to change first, is in `src/README.md`.
+`claude-haiku-4-5` by default; set `LLM_MODEL=claude-sonnet-5` or `claude-opus-5` in
+`.env` and restart. `health` reports the model in use.
+
+## The research behind the tools
+
+- Aim 1, prediction instability: every revision of every prediction is archived; only 10.7%
+  of predictions are right when first published, and the median prediction settles 463 s
+  before arrival. `prediction_stability` is exp(-mean |revision| / 120 s) over 15 minutes.
+- Aim 2, residual quantiles: LightGBM quantile boosters on 90 causal features, calibrated by
+  stop-density x horizon conformal shifts refitted daily, retrained weekly behind a gate.
+  On four held-out weekdays the median is 34% closer to the observed arrival than the
+  operator's time; the graph model (STGCN, with and without spatial relations) trained to
+  convergence ties itself and trails by 5-6%, so it is reported, not served.
+- Aim 3, tool descriptions: 60 gold queries x three description conditions x four models.
+  Tool selection rises from 0.65-0.83 with names alone to 1.00 with the served
+  descriptions; relay quality is insensitive to the description.
+- Crowding: the SEQ feed publishes no occupancy, so the field combines Translink's go-card
+  loads, the capacity tracker, and a model trained on Sydney's occupancy feed whose ranking
+  agrees with the tracker in Brisbane.
+
+Evidence and numbers: `src/descriptions.md`, `src/aim2/*.py` docstrings, and the result
+files they name.
