@@ -11,8 +11,17 @@ dependencies = [
     # Do not run `pip install -U mcp` during semester.
     "mcp>=2.0.0,<3",
     "httpx>=0.27",
-    # Reliability layer: parses the Translink GTFS-RT protobuf feeds.
+    # Imported directly by the agent for tool argument metadata (also an mcp dependency).
+    "pydantic>=2",
+    # Reliability layer: parses the Translink GTFS-RT protobuf feeds (brings protobuf).
     "gtfs-realtime-bindings>=1.0",
+    # RAPTOR arrays, residual quantiles, the Monte Carlo in assess_journey_feasibility,
+    # and the crowding tables.
+    "numpy>=1.26",
+    # The served residual quantile model (aim2/live.py) and the no-seat crowding model.
+    # Needs the OpenMP runtime (libgomp1 on Debian; the Dockerfile installs it). Without
+    # the model files the agent serves the lookup quantiles and never loads it.
+    "lightgbm>=4.3",
     # Only needed for `run_eval.py --wandb`. Everything else runs without it.
     "wandb>=0.18",
 ]

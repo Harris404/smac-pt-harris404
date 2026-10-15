@@ -166,6 +166,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | 7 | p10/p50/p90 come from the Aim 2 residual model served live (LightGBM quantile boosters on 90 live-rebuilt columns, density x horizon conformal shifts refitted daily by aim2/live_calibrate.py) instead of the route x day type x band x horizon lookup, which remains the stated fallback; per arrival interval_method, calibration_group and raw_quantiles_s, per response a model block (state, shift date); the description quotes the holdout evidence rather than "calibrated range" | Confirmatory holdout 2-6 Sep 2026 (1.64M trip-stop pairs, models and shifts frozen before the days were opened): pinball .5 55.7 vs 76.6 for the operator's own prediction (-27%) and 71.5 for the lookup (-22%); raw 80% interval covers 0.754 overall but 0.720 at sparse stops and 0.733 at 15-30 min, 0.802 / 0.808 / 0.793 after density x horizon CQR at an unchanged pinball sum (58.88 -> 58.90); a shift file fitted on 28-29 Aug still covered only 0.769 on the rail-closure Saturday 5 Sep, which is why the shifts are refitted every day. The live feature state reproduces the offline training matrix on 6 Sep to 99.9% of values (aim2/live_check.py, 1,200 rows at three times of day) |
 | 6 | The not_yet_published wording no longer claims trips are listed only once a vehicle is assigned; it states the measured publication lead and the terminus exception | origin_study.py on 1 Sep 2026: trips first appear in TripUpdates a median 50 minutes before departure (capped by the collector's 60-minute horizon), 85% at least 10 minutes before; vehicle assignment (VehiclePositions) median 5 minutes before. M2 trips starting at UQ Lakes: p10 -5.8 min, only 64% published 10 minutes ahead, against 98% for trips starting at RBWH |
 | 8 | Every scheduled and live entry carries crowding (typical_on_board, typical_per_seat, tracker_level, p_no_seat with a three-word level, basis, and a note that it is typical conditions rather than a live count); the description says where each number comes from and that the Brisbane level is matched, not measured | The SEQ feed publishes no occupancy (two probes, 1,100+ vehicles). Three sources cover the gap, 23 Sep 2026: Translink's go-card OD trips laid along each route and divided by the timetable's trips give the departing load per bus (81-90% of OD trips land on a pattern; M2 at its busiest pm stop 46 on board, band average); the Service Capacity Tracker ranks the same 63,844 route-stop-band cells with Spearman +0.46 (+0.52 in the pm peak, +0.33 within a route); and a model fitted on Sydney's occupancy feed from headway, time of day and route position scores AUC 0.81 on three held-out days, 0.80 with an operator held out, and in Brisbane ranks 60,461 cells against the tracker at +0.32 (+0.37 within a stop). The ablation shows headway carries the transfer and dwell adds little, so the served model uses no dwell (absolute headways: the relative form scored +0.28 against +0.32 in Brisbane). At a route's first stop the model sees an empty bus, so the level there follows the go-card load per seat, cut to the tracker's shares. Nothing in Brisbane verifies the probability's level, hence the matched scale and the note |
+| 9 | Reading order and a code-built headline (8 Oct 2026, v0.10.1; written for a passenger: times, minutes and plain words, no field names or decimals): status and headline come first, then prediction_stability and upcoming (each arrival with an in_words line: predicted, likely and 9-in-10 times, vehicle basis), and scheduled_next after them; the per-entry crowding prose (basis, note, level_scale, model) moves into one crowding_method block per response; the description tells the reader to answer arrival questions from headline and upcoming, not scheduled_next | Console audit, 8 Oct 2026 (claude-sonnet-5 routing the six presets, tool outputs cached in the trace): for '700 at Burleigh Heads station' the model read scheduled_next first, reported the 17:16 timetable as 'on schedule' and stated that no stability score or p10/p50/p90 was in the response, while upcoming held a tracked bus predicted 17:23 (p50 17:24, p90 17:27) and prediction_stability was 0.70. The response was 10,949 characters with the crowding prose repeated in nine entries. Aim 3's finding applied to fields: what the model relays follows what it reads first. |
 
 ### Parameter descriptions
 
@@ -220,6 +221,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 |---|---|---|
 | 1 | Filtered queries also return network_wide_alerts (notices naming no route or stop) and n_network_wide, without changing n_matched; the description says why | 2 Sep 2026 probe: route 999X returned n_matched 0 while a network-wide MODIFIED_SERVICE notice was published; a route-filtered "no alerts" during a network-wide disruption (industrial action is announced this way) would be read as all clear |
 | 5 | stop_id accepts a stop name; platform codes like ', 2a' now form one interchange | Aim 3 dry run, 10 Sep 2026: an agent that knows only the description cannot produce a platform id, and 'King George Square' at 10780 saw only the M1/M2 platform because ', 2a' was not stripped from the base name, so 333 at King George Square returned no_service_scheduled while platform 10781 had three arrivals |
+| 6 | headline (a code-built sentence that counts the matched alerts, names any STRIKE notice and summarises effects), causes and effects histograms over all matched alerts, n_shown and truncated, severity ordering (industrial action first, then no service, significant delays, reduced service, detour, ...) and a cause filter parameter (8 Oct 2026, v0.10.1; written for a passenger: times, minutes and plain words, no field names or decimals) | Console audit, 8 Oct 2026: 'Is any industrial action or planned disruption affecting the network right now?' matched 49 active alerts; the tool returned 15 without saying so, the one STRIKE notice (Reduced train timetables, naming every train line) sat tenth, and claude-sonnet-5 answered that none of the 49 had cause STRIKE. The answer was wrong against the tool's own output and unanswerable for the 34 alerts it never saw. |
 
 ### Parameter descriptions
 
@@ -228,6 +230,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | `route` | Optional route short name, e.g. '700' or 'M2'. Returns only alerts that explicitly name this route. Empty for no route filter. | unchanged |
 | `stop_id` | Optional Translink GTFS stop_id. Returns only alerts that explicitly name this stop. Empty for no stop filter. | unchanged |
 | `active_only` | If true (default), only alerts whose active period covers now. False also includes announced future disruptions. | unchanged |
+| `cause` | (absent) | v2 (8 Oct): optional cause code, e.g. STRIKE for industrial action, WEATHER, CONSTRUCTION, MAINTENANCE; keeps only alerts with that cause |
 
 ---
 
@@ -259,6 +262,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | # | Change | Evidence that prompted it |
 |---|---|---|
 | 1 | stop_id accepts a stop name, resolved to the platform the route's timetable actually serves | Aim 3 dry run, 10 Sep 2026: headway statistics are per platform and an agent working from the description alone has no platform id to give |
+| 2 | headline first (8 Oct 2026, v0.10.1; written for a passenger: times, minutes and plain words, no field names or decimals): how often buses actually come against the timetable, how uneven the gaps are, bunched gaps as N in 100, and whether a bunch is forming now; status and headline lead the response; insufficient_observations also carries one | Console audit, 8 Oct 2026 (claude-sonnet-5 routing the six presets): the M2 regularity answer relayed 'coefficient of variation 0.9' and gap lengths in seconds, and the feasibility answer omitted that a 9am deadline asked in the afternoon had been read as tomorrow and that the simulation was not live-conditioned. Tools 1 and 2 gained a code-built headline the same day and their two wrong answers became right on re-run, so the remaining tools open with the sentence a passenger would need. |
 
 ### Parameter descriptions
 
@@ -297,6 +301,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | # | Change | Evidence that prompted it |
 |---|---|---|
 | 1 | A stop name or id seeds the whole interchange: every stop within 150 m sharing the base name, with Translink's trip-less place_ parent entries dropped | GTFS package of 7 Sep 2026: 'UQ Lakes station' matched only 1882 and the new place_uqlksa, neither served by the M2 (published against 'UQ Lakes stop A'..'F', 27-62 m away); RAPTOR does not walk before its first ride, so the demo query UQ Lakes station to Roma Street station returned no_journeys_found on 9 Sep. Seeded with the six platforms it plans the 13:40 M2 direct (arrives 13:58) |
+| 2 | headline first (8 Oct 2026, v0.10.1; written for a passenger: times, minutes and plain words, no field names or decimals): the best two options with routes, boarding stop and times, duration and changes, and a reminder that the times are timetabled; no_journeys_found says so in words | Console audit, 8 Oct 2026 (claude-sonnet-5 routing the six presets): the M2 regularity answer relayed 'coefficient of variation 0.9' and gap lengths in seconds, and the feasibility answer omitted that a 9am deadline asked in the afternoon had been read as tomorrow and that the simulation was not live-conditioned. Tools 1 and 2 gained a code-built headline the same day and their two wrong answers became right on re-run, so the remaining tools open with the sentence a passenger would need. |
 
 ### Parameter descriptions
 
@@ -321,8 +326,8 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > costs the next route's scheduled headway. Returns the success probability,
 > the p50/p90 simulated arrival, the weakest transfer with its miss
 > probability, and leave_by. When success is below 90% and an earlier
-> departure exists, a safer option is included and recommended_buffer_min says
-> how much earlier to leave.
+> departure exists, a safer option is included and recommended_buffer_s says
+> how many seconds earlier to leave.
 >
 > Scheduled feasibility is not certainty: this tool exists precisely because
 > timetable arithmetic overstates it. Pass journey_json to assess an itinerary
@@ -341,8 +346,8 @@ parameter came back wrong; a peer's agent was chosen over yours.
 > connection costs the next route's scheduled headway. Returns the success
 > probability, the p50/p90 simulated arrival, the weakest transfer with its
 > miss probability, and leave_by. When success is below 90% and an earlier
-> departure exists, a safer option is included and recommended_buffer_min
-> says how much earlier to leave.
+> departure exists, a safer option is included and recommended_buffer_s
+> says how many seconds earlier to leave.
 >
 > The simulation is conditioned on the live feed where it can be. A leg
 > whose trip the feed is already predicting uses that prediction, spread by
@@ -377,6 +382,7 @@ parameter came back wrong; a peer's agent was chosen over yours.
 | 2 | safer_option is only offered when it is actually safer; otherwise earlier_option_not_safer carries the number | Same probe: the earlier departure scored 0.20 because its own trip was already late in the feed; presenting it as "safer" would have been wrong |
 | 3 | Legs boarding at a trip's first stop draw from the observed departure-delay distribution at that origin instead of the route's mid-route arrival delays (strata tagged origin:...) | Mid-route delay pools overstate the risk of boarding at a terminus: M2 at UQ Lakes departs within the on-time window 95.8% of the time while its mid-route pm-peak arrivals carry a +149 s median residual (2 Sep probes) |
 | 4 | Predicted legs draw a no-show (prediction_basis != vehicle_tracked) with the archived excess ghost rate of untracked over tracked predictions in the same stratum, then wait one headway; legs report prediction_basis and no_show_probability | ghost_study.py, 14 days to 6 Sep 2026: predictions with no vehicle position before issue were never followed by an observed arrival 82% of the time within 5 min (59% at 5-15 min, 39% at 15-30 min) against 12-17% for tracked ones, whose share is mostly reconstruction blind spots; the simulation previously treated every predicted bus as certain to come |
+| 5 | headline first (8 Oct 2026, v0.10.1; written for a passenger: times, minutes and plain words, no field names or decimals): when to leave and on what, the chance as N in 100, likely and 9-in-10 arrival, the riskiest change, whether leaving earlier helps, any notice on a leg, whether the live feed shaped it, and 'tomorrow' when an HH:MM deadline rolled over; external itineraries and no_feasible_journey carry one too | Console audit, 8 Oct 2026 (claude-sonnet-5 routing the six presets): the M2 regularity answer relayed 'coefficient of variation 0.9' and gap lengths in seconds, and the feasibility answer omitted that a 9am deadline asked in the afternoon had been read as tomorrow and that the simulation was not live-conditioned. Tools 1 and 2 gained a code-built headline the same day and their two wrong answers became right on re-run, so the remaining tools open with the sentence a passenger would need. |
 
 ### Parameter descriptions
 

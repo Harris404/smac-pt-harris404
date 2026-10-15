@@ -603,8 +603,46 @@ def stability(route_short: str, stop_id: str | None = None) -> dict | None:
 
 _delay_lock = threading.Lock()
 _delay_cache: dict = {}
+_route_rows: dict = {}      # route -> (t_arr array, delay array): one archive scan per route, not per band
+ROUTE_ROWS_MAX = 60
 _network_pool = None
 DELAY_CAP = 5000       # samples kept per stratum; plenty for Monte Carlo
+
+
+def _bands_vector(t_arr):
+    """band_for() over an array: (day-type array, band array), Brisbane local time."""
+    import numpy as np
+    lt = np.asarray(t_arr, dtype=np.float64) + 10 * 3600
+    h = ((lt % 86400) // 3600).astype(np.int64)
+    wday = ((lt // 86400).astype(np.int64) + 3) % 7            # 1970-01-01 was a Thursday
+    dow = np.where(wday >= 5, "we", "wd")
+    band = np.select([h < 6, h < 9, h < 15, h < 19], ["night", "am_peak", "day", "pm_peak"], "evening")
+    return dow, band
+
+
+def _route_delay_rows(rk: str, cx):
+    """(t_arr, delay) arrays for a route's non-origin observations, cached per route.
+
+    The archive's index covers (route_key, stop_id) only, so the query visits every row of
+    the route (6-14 s for a frequent route on 17.7M rows); the same scan used to run once per
+    (route, day type, band). Now it runs once per route and the banding is vectorised.
+    """
+    import numpy as np
+    with _delay_lock:
+        hit = _route_rows.get(rk)
+    if hit is not None:
+        return hit
+    rows = cx.execute("""
+        SELECT t_arr, t_arr - sched_arr FROM observed
+        WHERE route_key = ? AND seq > 1
+          AND t_arr - sched_arr BETWEEN -1800 AND 3600""", (rk,)).fetchall()
+    arr = np.asarray(rows, dtype=np.float64).reshape(-1, 2)
+    hit = (arr[:, 0], arr[:, 1])
+    with _delay_lock:
+        while len(_route_rows) >= ROUTE_ROWS_MAX:
+            _route_rows.pop(next(iter(_route_rows)))
+        _route_rows[rk] = hit
+    return hit
 
 
 def delay_samples(route_short: str, dow: str, band: str):
@@ -628,15 +666,16 @@ def delay_samples(route_short: str, dow: str, band: str):
         return None, "none"
     try:
         cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
-        rows = cx.execute("""
-            SELECT t_arr, t_arr - sched_arr FROM observed
-            WHERE route_key = ? AND seq > 1
-              AND t_arr - sched_arr BETWEEN -1800 AND 3600""", (rk,)).fetchall()
-        banded = [d for ta, d in rows if band_for(ta) == (dow, band)]
+        t_arr, delays = _route_delay_rows(rk, cx)
+        if len(delays):
+            dows, bands = _bands_vector(t_arr)
+            banded = delays[(dows == dow) & (bands == band)]
+        else:
+            banded = delays
         if len(banded) >= 30:
             out, tag = banded, f"{rk}/{dow}/{band}"
-        elif len(rows) >= 30:
-            out, tag = [d for _, d in rows], rk
+        elif len(delays) >= 30:
+            out, tag = delays, rk
         else:
             with _delay_lock:
                 if _network_pool is None:

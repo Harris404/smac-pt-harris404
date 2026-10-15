@@ -2,10 +2,12 @@
 aim2/lgbm.py - the non-spatial control (LightGBM, quantile objective) and the
 lookup baseline the live tool uses today.
 
-    python aim2/lgbm.py [--train-cap 6000000]
+    python aim2/lgbm.py [--train-cap 6000000] [--sample-frac 0.15] [--neighbours --tag lgbm_nb]
 
-Features, per sample (no neighbour information - that is what the graph
-model adds):
+Features, per sample (no neighbour information by default - that is what the
+graph model adds; --neighbours appends graph-neighbour aggregates of the same
+raw-feed history, so that "the graph's information" and "the graph's
+architecture" can be told apart: see neighbour_features):
     horizon h, horizon band, seconds of day, weekday, stop sequence,
     operator delay field, predicted deviation from timetable,
     node density (observed visits/day in training), node and route target
@@ -154,6 +156,88 @@ def lag_features(d: dict, g: dict, n_nodes: int, n_routes: int) -> dict[str, np.
     return feats
 
 
+NB_K = (1, 3, 6)
+
+
+def neighbour_matrix(n_nodes: int):
+    """One-hop graph neighbours of every stop: the union of the route, spatial and transfer relations
+    the graph model uses (aim2/graph.py), symmetric, no self loops, as a sparse 0/1 matrix."""
+    import scipy.sparse as sp
+    with np.load(OUT_DIR / "adjacency.npz") as z:
+        pairs = np.concatenate([z["route"], z["spatial"], z["transfer"]]).astype(np.int64)
+    pairs = np.concatenate([pairs, pairs[:, ::-1]])
+    pairs = pairs[pairs[:, 0] != pairs[:, 1]]
+    A = sp.coo_matrix((np.ones(len(pairs), np.float32), (pairs[:, 0], pairs[:, 1])),
+                      shape=(n_nodes, n_nodes)).tocsr()
+    A.data[:] = 1.0                                        # duplicate pairs summed -> back to 0/1
+    return A
+
+
+def neighbour_features(d: dict, g: dict, A, lag: dict) -> dict[str, np.ndarray]:
+    """Graph-neighbour aggregates of the raw-feed history, as columns for the tree model.
+
+    For each sample, summed over the stop's one-hop graph neighbours and the previous 1 / 3 / 6
+    completed bins (never the sample's own bin): prediction count and count-weighted mean published
+    delay; over the previous 3 bins also revision count and mean |revision step| (Aim 1's
+    instability), GPS-confirmed visits and their mean schedule deviation; the number of neighbours
+    that published anything in the previous bin and in the previous 12 bins; the stop's degree; and
+    the neighbour delay minus the stop's own 3-bin delay. This is exactly the information the graph
+    convolution can draw on, handed to the boosters as plain columns.
+    """
+    T = g["T"]; n_days = g["count"].shape[0]
+    day = d["day"].astype(np.int64)
+    b = np.clip(d["bin"], 0, T - 1).astype(np.int64)
+    node = d["node"].astype(np.int64)
+    N = len(day)
+    deg = np.asarray(A.sum(1)).ravel().astype(np.float32)
+    out: dict[str, np.ndarray] = {"nb_degree": deg[node]}
+    names = ([f"nb_lag{k}_{x}" for k in NB_K for x in ("n", "delay")]
+             + ["nb_lag3_rev_n", "nb_lag3_rev_abs", "nb_lag3_obs_n", "nb_lag3_obs_delay",
+                "nb_active1", "nb_active12", "nb_lag3_delay_diff"])
+    for nm in names:
+        out[nm] = np.full(N, np.nan, np.float32)
+
+    def cum(X):            # (T, n) -> (T + 1, n) cumulative over bins, so bins [lo, hi) = C[hi] - C[lo]
+        return np.concatenate([np.zeros((1, X.shape[1]), np.float64), np.cumsum(X, axis=0, dtype=np.float64)])
+
+    def nb(X):             # (T, n) -> (T, n): entry [t, i] = sum over neighbours j of i of X[t, j]
+        return np.asarray((A @ np.asarray(X, np.float32).T).T, dtype=np.float64)
+
+    for di in range(n_days):
+        m = np.flatnonzero(day == di)
+        if not len(m):
+            continue
+        bb, nn = b[m], node[m]
+        cnt, valid = g["count"][di], g["delay_count"][di]
+        rc, oc = g["rev_count"][di], g["obs_count"][di]
+        C = {"n": cum(nb(cnt)), "dn": cum(nb(valid)), "ds": cum(nb(g["delay_mean"][di] * valid)),
+             "rn": cum(nb(rc)), "ra": cum(nb(g["rev_abs_mean"][di] * rc)),
+             "on": cum(nb(oc)), "od": cum(nb(g["obs_delay_mean"][di] * oc))}
+
+        def win(key, k):
+            lo = np.maximum(bb - k, 0)
+            return C[key][bb, nn] - C[key][lo, nn]
+
+        for k in NB_K:
+            n, dn, ds = win("n", k), win("dn", k), win("ds", k)
+            out[f"nb_lag{k}_n"][m] = n
+            out[f"nb_lag{k}_delay"][m] = np.where(dn > 0, ds / np.maximum(dn, 1), np.nan)
+        rn, ra = win("rn", 3), win("ra", 3)
+        out["nb_lag3_rev_n"][m] = rn
+        out["nb_lag3_rev_abs"][m] = np.where(rn > 0, ra / np.maximum(rn, 1), np.nan)
+        on, od = win("on", 3), win("od", 3)
+        out["nb_lag3_obs_n"][m] = on
+        out["nb_lag3_obs_delay"][m] = np.where(on > 0, od / np.maximum(on, 1), np.nan)
+        active = nb((cnt > 0).astype(np.float32))                      # neighbours active per bin
+        out["nb_active1"][m] = np.where(bb > 0, active[np.maximum(bb - 1, 0), nn], 0.0)
+        cc = cum(cnt)
+        idx = np.arange(T)
+        any12 = ((cc[idx] - cc[np.maximum(idx - 12, 0)]) > 0).astype(np.float32)   # bins [t-12, t-1]
+        out["nb_active12"][m] = nb(any12)[bb, nn]
+        out["nb_lag3_delay_diff"][m] = out["nb_lag3_delay"][m] - lag["lag3_delay"][m]
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}
+
+
 def target_encoding(tr: dict, n_nodes: int, n_routes: int, k: float = 50.0):
     """Fit OFFLINE on training labels only; freeze for validation/calibration/test.
 
@@ -193,12 +277,16 @@ def build_matrix(d: dict, lag: dict, node_mean, node_std, density, route_mean, t
     return X, names
 
 
-def main(train_cap: int, sample_frac: float = 1.0) -> None:
+def main(train_cap: int, sample_frac: float = 1.0, neighbours: bool = False, tag: str = "lgbm") -> None:
     import lightgbm as lgb
     t0 = time.time()
     nodes = json.loads((OUT_DIR / "nodes.json").read_text()); n_nodes = len(nodes)
     RESULTS.mkdir(parents=True, exist_ok=True)
     routes = json.loads((OUT_DIR / "routes.json").read_text()); n_routes = len(routes)
+    A_nb = neighbour_matrix(n_nodes) if neighbours else None
+    if A_nb is not None:
+        print(f"neighbour aggregates on: {A_nb.nnz:,} directed edges, median degree "
+              f"{int(np.median(np.asarray(A_nb.sum(1)).ravel()))}", flush=True)
     days = D.experiment_days()
     print("days:", days)
     sets = {s: D.load_days(days[s]) for s in ("train", "val")}
@@ -223,6 +311,10 @@ def main(train_cap: int, sample_frac: float = 1.0) -> None:
     def features(d, caches=None):
         g = D.load_history(d["days"], n_nodes, n_routes)
         lag = lag_features(d, g, n_nodes, n_routes)
+        if A_nb is not None:
+            t_nb = time.time()
+            lag.update(neighbour_features(d, g, A_nb, lag))
+            print(f"  neighbour features for {len(d['y']):,} samples ({time.time() - t_nb:.0f}s)", flush=True)
         if caches is not None:
             tf, kf = caches
         else:
@@ -256,19 +348,19 @@ def main(train_cap: int, sample_frac: float = 1.0) -> None:
                       callbacks=[lgb.early_stopping(50, verbose=False)])
         models[alpha] = m
         best_iterations[str(alpha)] = int(m.best_iteration)
-        m.save_model(str(RESULTS / f"lgbm_q{int(alpha*100)}.txt"))
+        m.save_model(str(RESULTS / f"{tag}_q{int(alpha*100)}.txt"))
         imp = sorted(zip(names, m.feature_importance("gain")), key=lambda kv: -kv[1])[:8]
         print(f"  alpha {alpha}: {m.best_iteration} rounds ({time.time()-t1:.0f}s)  top gain: "
               + ", ".join(f"{n}={int(v/1e3)}k" for n, v in imp), flush=True)
 
     # All three boosters are now frozen. Neither calibration nor test data has
     # been loaded during fitting, early stopping or training-prior estimation.
-    bundle = A.begin(RESULTS, "lgbm", "lgbm", days,
-                     [f"lgbm_q{int(a*100)}.txt" for a in M.ALPHAS],
+    bundle = A.begin(RESULTS, tag, "lgbm", days,
+                     [f"{tag}_q{int(a*100)}.txt" for a in M.ALPHAS],
                      {"node_ids": [n["stop_id"] for n in nodes], "route_ids": routes,
                       "strata": strata, "node_mean": node_mean, "node_std": node_std,
                       "route_mean": route_mean, "density": density},
-                     {"features": names, "trip_features": trip_flag["on"],
+                     {"features": names, "trip_features": trip_flag["on"], "neighbours": neighbours,
                       "kinfeat": bool(trip_flag.get("kinfeat")), "weather": bool(trip_flag.get("weather")),
                       "best_iterations": best_iterations,
                       "implementation_sha256": A.file_digest(Path(__file__))},
@@ -297,7 +389,8 @@ def main(train_cap: int, sample_frac: float = 1.0) -> None:
     q10, q50, q90 = predict_quantiles(te)
     hb_names = [b[2] for b in D.H_BANDS]
     st = strata[te["node"]]
-    r_lgb = M.report("LightGBM (non-spatial control)", te["y"], q10, q50, q90, st, te["hband"], hb_names,
+    r_lgb = M.report("LightGBM + graph-neighbour columns" if neighbours else "LightGBM (non-spatial control)",
+                     te["y"], q10, q50, q90, st, te["hband"], hb_names,
                      te["day"], days["test"])
     c10, c50, c90, cinfo = M.apply_conformal(q10, q50, q90, d_lo, d_hi)
     r_cqr = M.report("LightGBM + CQR (median-anchored; held-out-calibrated)", te["y"], c10, c50, c90,
@@ -310,8 +403,9 @@ def main(train_cap: int, sample_frac: float = 1.0) -> None:
     r_base = M.report("lookup baseline (route x daytype x band x horizon)", te["y"], b10, b50, b90, st,
                       te["hband"], hb_names, te["day"], days["test"])
     RESULTS.mkdir(exist_ok=True)
-    (RESULTS / "lgbm.json").write_text(json.dumps({"lgbm": r_lgb, "lgbm_cqr": r_cqr, "lookup": r_base, "strata": sinfo,
-                                                    "days": days, "features": names,
+    (RESULTS / f"{tag}.json").write_text(json.dumps({"lgbm": r_lgb, "lgbm_cqr": r_cqr, "lookup": r_base, "strata": sinfo,
+                                                    "days": days, "features": names, "neighbours": neighbours,
+                                                    "sample_frac": sample_frac,
                                                     "train_cap": int(train_cap),
                                                     "best_iterations": best_iterations,
                                                     "model_selection_samples": len(yva),
@@ -331,5 +425,10 @@ if __name__ == "__main__":
     ap.add_argument("--train-cap", type=int, default=6_000_000)
     ap.add_argument("--sample-frac", type=float, default=1.0,
                     help="seeded thinning of the training samples before features are built (many-day splits)")
+    ap.add_argument("--neighbours", action="store_true",
+                    help="append graph-neighbour aggregates of the raw-feed history (the graph's information as columns)")
+    ap.add_argument("--tag", default="lgbm", help="artifact tag; use e.g. lgbm_nb with --neighbours so the control is kept")
     a = ap.parse_args()
-    main(a.train_cap, a.sample_frac)
+    if a.neighbours and a.tag == "lgbm":
+        ap.error("--neighbours needs its own --tag (e.g. lgbm_nb) so the control run is not overwritten")
+    main(a.train_cap, a.sample_frac, a.neighbours, a.tag)

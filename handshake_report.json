@@ -2,7 +2,7 @@
   "harness_version": "1.0.1",
   "url": "http://public_transport:8000/mcp",
   "agent": "smac-pt-reliability",
-  "tested_at": "2026-10-08T06:09:19.851567+00:00",
+  "tested_at": "2026-10-15T03:04:46.112256+00:00",
   "passed": true,
   "checks": [
     {
@@ -31,7 +31,7 @@
       "findings": [
         {
           "level": "INFO",
-          "message": "health OK: {\"status\": \"ok\", \"agent\": \"smac-pt-reliability\", \"version\": \"0.10.0\", \"data_sources\": [\"Translink SEQ GTFS-Realtime (TripUpdates) via data.qld.gov.au, CC BY 4.0"
+          "message": "health OK: {\"status\": \"ok\", \"agent\": \"smac-pt-reliability\", \"version\": \"0.10.1\", \"data_sources\": [\"Translink SEQ GTFS-Realtime (TripUpdates) via data.qld.gov.au, CC BY 4.0"
         }
       ]
     },
@@ -91,7 +91,11 @@
       "findings": [
         {
           "level": "INFO",
-          "message": "18 calls, slowest `get_arrival_prediction` at 2.49s (limit 45s)"
+          "message": "18 calls, slowest `assess_journey_feasibility` at 24.04s (limit 45s)"
+        },
+        {
+          "level": "WARN",
+          "message": "Slowest call used over half the budget. Showcase queries chain several agents, so aim lower."
         }
       ]
     }
@@ -100,49 +104,49 @@
     {
       "tool": "(initialize)",
       "purpose": "initialize",
-      "seconds": 0.021,
+      "seconds": 0.017,
       "outcome": "ok"
     },
     {
       "tool": "health",
       "purpose": "health",
-      "seconds": 0.003,
+      "seconds": 0.004,
       "outcome": "ok"
     },
     {
       "tool": "get_arrival_prediction",
       "purpose": "valid call",
-      "seconds": 2.486,
+      "seconds": 12.465,
       "outcome": "ok"
     },
     {
       "tool": "check_service_alerts",
       "purpose": "valid call",
-      "seconds": 0.002,
+      "seconds": 0.013,
       "outcome": "ok"
     },
     {
       "tool": "get_headway_regularity",
       "purpose": "valid call",
-      "seconds": 0.003,
+      "seconds": 3.083,
       "outcome": "ok"
     },
     {
       "tool": "plan_journey",
       "purpose": "valid call",
-      "seconds": 0.033,
+      "seconds": 0.069,
       "outcome": "ok"
     },
     {
       "tool": "assess_journey_feasibility",
       "purpose": "valid call",
-      "seconds": 2.198,
+      "seconds": 24.036,
       "outcome": "ok"
     },
     {
       "tool": "get_arrival_prediction",
       "purpose": "malformed: missing required arguments",
-      "seconds": 0.002,
+      "seconds": 0.014,
       "outcome": "tool_error"
     },
     {
@@ -154,13 +158,13 @@
     {
       "tool": "check_service_alerts",
       "purpose": "malformed: wrong type for `route`",
-      "seconds": 0.002,
+      "seconds": 0.003,
       "outcome": "tool_error"
     },
     {
       "tool": "get_headway_regularity",
       "purpose": "malformed: missing required arguments",
-      "seconds": 0.002,
+      "seconds": 0.003,
       "outcome": "tool_error"
     },
     {
@@ -196,7 +200,7 @@
     {
       "tool": "smac_tool_that_does_not_exist",
       "purpose": "malformed: unknown tool name",
-      "seconds": 0.002,
+      "seconds": 0.001,
       "outcome": "tool_error"
     },
     {

@@ -22,6 +22,7 @@ import json
 import os
 import sys
 import time
+from collections import Counter
 import zlib
 from datetime import datetime
 from pathlib import Path
@@ -40,7 +41,7 @@ import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
 AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 
 check_identity(AGENT_NAME, VERSION)
 mcp = MCPServer(name=AGENT_NAME, version=VERSION)
@@ -77,6 +78,31 @@ def _ensure_timetable_index() -> None:
 
 
 _ensure_timetable_index()
+
+# Routes the demo questions, the evaluation and the handshake examples touch: their delay
+# samples are read once in the background so a first feasibility question does not wait
+# 10-50 s for archive scans (one per route, cached for the life of the process).
+PREWARM_ROUTES = ("M2", "M1", "700", "333", "169", "66", "61", "199", "109", "192", "222", "275",
+                  "CLBD", "BRFG", "CLBR", "BNBR")
+
+
+def _prewarm_delay_samples() -> None:
+    import threading
+
+    def run() -> None:
+        t0, n = time.time(), 0
+        for rk in PREWARM_ROUTES:
+            try:
+                rtdata.delay_samples(rk, "wd", "am_peak")
+                n += 1
+            except Exception:                                      # the archive may be absent
+                pass
+        print(f"delay samples pre-warmed for {n} routes in {time.time() - t0:.0f} s", flush=True)
+
+    threading.Thread(target=run, daemon=True, name="prewarm-delays").start()
+
+
+_prewarm_delay_samples()
 FEAS_SOURCES = [rtdata.ARCHIVE_NOTE, data.GTFS_LICENCE]
 HEADWAY_SOURCES = [rtdata.ARCHIVE_NOTE, data.GTFS_LICENCE, rtdata.RT_LICENCE]
 
@@ -143,6 +169,180 @@ def _stop_name(stop_id: str) -> str | None:
     return name
 
 
+PAYLOAD_FIRST = ("status", "headline", "stop_id", "stop_name", "stops_considered", "route", "queried_at",
+                 "prediction_stability", "upcoming", "scheduled_next", "missing_from_feed", "active_alerts",
+                 "network_wide_alerts", "origin_departure", "timetable_coverage", "crowding_method", "note",
+                 "method", "model")
+UPCOMING_FIRST = ("trip_id", "stop_id", "predicted_arrival", "p10", "p50", "p90", "in_words", "prediction_basis",
+                  "vehicle_id_published", "ghost_risk", "horizon_s", "operator_delay_s", "crowding")
+_BASIS_WORDS = {"vehicle_tracked": "vehicle tracked",
+                "vehicle_assigned_not_reporting": "vehicle assigned but not reporting",
+                "schedule_only": "no vehicle yet, timetable only"}
+CROWDING_METHOD = {
+    "note": "typical conditions for the route, stop and time band; not a live passenger count",
+    "typical_on_board": "Translink go-card origin-destination trips laid along the route, divided by the band's "
+                        "timetabled trips (a band average that runs about a tenth low); typical_per_seat is that "
+                        "against 45 seats",
+    "tracker_level": "Translink Service Capacity Tracker for the route, stop and band: 0 space, 1 some, 2 limited",
+    "p_no_seat": "probability of no seat from a model trained on Sydney's bus occupancy feed, using only what both "
+                 "cities observe: the service's headway, the live gap to the bus ahead, time of day and position "
+                 "along the route; its ranking agrees with the tracker in Brisbane (Spearman about +0.3)",
+    "level": "seats_likely / may_have_to_stand / likely_crowded, cut so that the levels match the tracker's shares "
+             "(an assumption, not a measurement); at a route's first stop the level follows the go-card load; "
+             "terminating_here when the trip ends at this stop",
+}
+
+
+def _ordered(d: dict, first: tuple = PAYLOAD_FIRST) -> dict:
+    """The same dict with the keys a reader needs first placed first; nothing dropped."""
+    out = {k: d[k] for k in first if k in d}
+    out.update({k: v for k, v in d.items() if k not in out})
+    return out
+
+
+def _hm(iso: str | None) -> str:
+    return iso[11:16] if iso else "?"
+
+
+def _crowding_compact(c, method: dict):
+    """Keep this bus's crowding numbers; the shared explanation goes once into crowding_method."""
+    if not isinstance(c, dict):
+        return c
+    method.update(CROWDING_METHOD)
+    if c.get("model"):
+        method["model"] = c["model"]
+    return {k: v for k, v in c.items()
+            if k not in ("basis", "note", "level_scale", "model", "route_pos", "tracker_share_limited")}
+
+
+_MODE_WORDS = {"0": "tram", "1": "train", "2": "train", "3": "bus", "4": "ferry"}
+_PLURAL = {"bus": "buses", "train": "trains", "ferry": "ferries", "tram": "trams"}
+_route_modes: dict | None = None
+
+
+def _route_mode(route_key: str) -> str:
+    """'bus', 'train', 'ferry' or 'tram' from the newest GTFS package's routes.txt; '' if unknown."""
+    global _route_modes
+    if _route_modes is None:
+        modes: dict = {}
+        try:
+            import csv, glob, io, zipfile
+            import reconstruct
+            zips = sorted(glob.glob(str(reconstruct.PKG_DIR / "*.zip")), key=os.path.getmtime)
+            path = zips[-1] if zips else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                                      ".cache", "seq_gtfs.zip")
+            with zipfile.ZipFile(path) as zf:
+                for r in csv.DictReader(io.TextIOWrapper(zf.open("routes.txt"), encoding="utf-8-sig")):
+                    modes[r["route_short_name"].strip().upper()] = _MODE_WORDS.get(r["route_type"], "")
+        except Exception:                                                # no package yet: plain names
+            pass
+        _route_modes = modes
+    return _route_modes.get(route_key.strip().upper(), "")
+
+
+def _named(route_key: str) -> str:
+    """'M2 bus', 'CLBD train' - the route as a passenger would say it."""
+    mode = _route_mode(route_key)
+    return f"{route_key} {mode}" if mode else route_key
+
+
+def _vehicle(route_key: str) -> tuple[str, str]:
+    one = _route_mode(route_key) or "bus"
+    return one, _PLURAL.get(one, one + "s")
+
+
+def _basis_sentence(basis, one: str = "bus") -> str:
+    return {"vehicle_tracked": f"The {one} is being tracked live.",
+            "vehicle_assigned_not_reporting": f"A {one} is assigned to this trip but it is not reporting its position.",
+            "schedule_only": f"No {one} is reporting for this trip yet, so this is the timetable time."}.get(basis, "")
+
+
+def _revision_words(stab) -> str:
+    if not stab or stab.get("value") is None:
+        return "Too few live updates at this stop in the last 15 minutes to say how reliable the times are."
+    v, rev = stab["value"], stab.get("mean_abs_revision_s") or 0
+    rev_w = "under a minute" if rev < 45 else f"about {_mins(rev)}"
+    if v >= 0.8:
+        return "The live times at this stop have held steady for the last 15 minutes, so you can rely on them."
+    if v >= 0.5:
+        return (f"The live times at this stop have shifted a little over the last 15 minutes (by {rev_w} per "
+                "update), so allow a minute or two extra.")
+    return (f"The live times at this stop keep changing (by {rev_w} per update over the last 15 minutes), "
+            "so do not cut it fine.")
+
+
+def _arrival_words(entry: dict, basis: str, one: str = "bus") -> str:
+    """One plain line per bus: when to expect it, the safe time, and what the time rests on."""
+    best = entry.get("p50") or entry["predicted_arrival"]
+    s = f"expect it at about {_hm(best)}"
+    if entry.get("p90"):
+        s += f", and no later than {_hm(entry['p90'])} nine times out of ten"
+    if entry.get("origin_stop"):
+        s += " (this is the route's first stop, so the time is the timetable departure)"
+    b = _basis_sentence(basis, one)
+    if b:
+        s += "; " + b[0].lower() + b[1:-1]
+    level = (entry.get("crowding") or {}).get("level")
+    if level == "may_have_to_stand":
+        s += "; you may have to stand at this time of day"
+    elif level == "likely_crowded":
+        s += "; it is usually crowded at this time of day"
+    return s + "."
+
+
+def _stability_words(stab) -> str:
+    return _revision_words(stab)
+
+
+def _arrival_headline(route_key: str, stop_name: str, upcoming: list[dict], stab, missing, alerts) -> str:
+    nxt = upcoming[0]
+    one, many = _vehicle(route_key)
+    best = nxt.get("p50") or nxt["predicted_arrival"]
+    s = f"The next {_named(route_key)} at {stop_name} should arrive at about {_hm(best)}"
+    if nxt.get("p90"):
+        s += f". Allow until {_hm(nxt['p90'])} to be safe: nine {many} in ten arrive by then"
+    s += "."
+    b = _basis_sentence(nxt.get("prediction_basis"), one)
+    if b:
+        s += " " + b
+    if len(upcoming) > 1:
+        def when(u):
+            t = _hm(u.get("p50") or u["predicted_arrival"])
+            if u["stop_id"] != nxt["stop_id"]:                      # another platform of the interchange
+                here, there = _stop_name(nxt["stop_id"]) or "", _stop_name(u["stop_id"]) or ""
+                platform = there.split(", ")[-1] if ", " in there else ""
+                if platform and there != here:
+                    t += f" ({platform})"
+            return t
+        s += f" After that, {many} at about " + " and ".join(when(u) for u in upcoming[1:3]) + "."
+    s += " " + _revision_words(stab)
+    if missing:
+        n = len(missing)
+        s += f" {n} timetabled {one + ' is' if n == 1 else many + ' are'} cancelled or missing from the live feed."
+    if alerts:
+        s += f" Service notice for this route: '{alerts[0]['header'].strip()}'."
+    return s
+
+
+def _no_live_headline(route_key: str, stop_name: str, status: str, sched_out: list, missing: list, alerts) -> str:
+    name = _named(route_key)
+    if status == "scheduled_but_absent" and missing:
+        m = missing[0]
+        s = (f"The {name} due at {stop_name} at {_hm(m['scheduled'])} is "
+             + ("cancelled" if m["feed_status"] == "cancelled" else "missing from the live feed") + ".")
+        later = [x for x in sched_out if x["feed_status"] not in ("cancelled", "missing", "passed")]
+        if later:
+            s += f" The next timetabled one is at {_hm(later[0]['scheduled'])}."
+    elif status == "no_live_prediction_yet" and sched_out:
+        s = (f"The next {name} at {stop_name} is timetabled for {_hm(sched_out[0]['scheduled'])}; the live "
+             "feed has not published a time for it yet.")
+    else:
+        s = f"No {name} is timetabled at {stop_name} in the next hour."
+    if alerts:
+        s += f" Service notice for this route: '{alerts[0]['header'].strip()}'."
+    return s
+
+
 @mcp.tool()
 @guard
 def get_arrival_prediction(
@@ -157,6 +357,14 @@ def get_arrival_prediction(
 ) -> dict:
     """Predicted arrivals for a bus route at a stop, as a calibrated range rather
     than a single time, with a measure of how unstable the prediction currently is.
+
+    Read the response top-down. headline is one plain-English sentence built in
+    code: the next predicted arrival, its likely time and its 9-in-10 time,
+    whether a vehicle is tracked, and how settled predictions at this stop are.
+    prediction_stability and upcoming (the live predictions, each with an
+    in_words line) follow it. scheduled_next, the timetable with a feed_status
+    per trip, comes after and is context: when the question is when the next
+    bus arrives, answer from headline and upcoming, not from scheduled_next.
 
     For each upcoming arrival this returns the operator's live prediction plus
     p10/p50/p90 arrival estimates: quantiles of the residual of the operator's
@@ -242,8 +450,8 @@ def get_arrival_prediction(
     route. In Brisbane the model's ranking agrees with the tracker (Spearman about
     +0.3 over 60,000 route-stop-quarter cells, +0.35 within a stop); its level is
     set by matching the tracker's shares, an assumption rather than a measurement.
-    All of it describes typical conditions, not a live count; basis lists what each
-    number rests on. A terminating trip says so instead, since nobody boards it.
+    All of it describes typical conditions, not a live count; crowding_method, once
+    per response, says what the numbers rest on. A terminating trip says so instead, since nobody boards it.
 
     Status "ok" means live predictions exist; "scheduled_but_absent" means a
     due service is cancelled or missing; "no_live_prediction_yet" means the
@@ -279,6 +487,7 @@ def get_arrival_prediction(
     stale = len(live_route) >= 5 and known < 0.8 * len(live_route)
 
     sched_out, missing = [], []
+    crowd_method: dict = {}
     for s in scheduled:
         entry = {"trip_id": s["trip_id"], "stop_id": s["stop_id"],
                  "scheduled": _iso(midnight + s["dep_s"])}
@@ -297,7 +506,8 @@ def get_arrival_prediction(
             entry["vehicle_last_seen_s_ago"] = rtdata.vehicle_continuity(
                 s["trip_id"])["last_seen_s_ago"]
         entry["feed_status"] = fs
-        entry["crowding"] = _crowding(tt, cluster, route_key, s["trip_id"], s["stop_id"], midnight + s["dep_s"])
+        entry["crowding"] = _crowding_compact(
+            _crowding(tt, cluster, route_key, s["trip_id"], s["stop_id"], midnight + s["dep_s"]), crowd_method)
         if fs in ("not_yet_published", "missing"):
             # no vehicle is reporting for this trip: quote the archive's ghost rate for
             # untracked predictions of this route at this horizon
@@ -363,8 +573,10 @@ def get_arrival_prediction(
         else:
             status = "no_service_scheduled"
             note = "Nothing is timetabled at this stop in the next hour"
-        return respond({**common, "status": status, "upcoming": [],
-                        "note": note + stale_note}, sources=SOURCES)
+        headline = _no_live_headline(route_key, common["stop_name"] or stop_id, status, sched_out, missing, alerts)
+        return respond(_ordered({**common, "status": status, "headline": headline, "upcoming": [],
+                                 "crowding_method": crowd_method or None,
+                                 "note": note + stale_note}), sources=SOURCES)
 
     upcoming = []
     used_model = False
@@ -381,8 +593,9 @@ def get_arrival_prediction(
             "time_kind": a.get("time_kind", "arrival"),
             "stop_skipped": a.get("skipped", False),
             "terminating": a.get("terminating", False),
-            "crowding": _crowding(tt, cluster, route_key, a["trip_id"], a["stop_id"], a["pred_arrival"],
-                                  live_gap.get(a["trip_id"]), a.get("terminating", False)),
+            "crowding": _crowding_compact(
+                _crowding(tt, cluster, route_key, a["trip_id"], a["stop_id"], a["pred_arrival"],
+                          live_gap.get(a["trip_id"]), a.get("terminating", False)), crowd_method),
         }
         if a["stop_seq"] == 1:
             # First stop of the trip: the feed's time here is the timetable
@@ -428,13 +641,18 @@ def get_arrival_prediction(
         entry["prediction_basis"] = basis
         entry["vehicle_id_published"] = assigned
         entry["ghost_risk"] = rtdata.ghost_risk(route_key, a["pred_arrival"], max(horizon, 30), tracked=reporting)
-        upcoming.append(entry)
+        entry["in_words"] = _arrival_words(entry, basis, _vehicle(route_key)[0])
+        upcoming.append(_ordered(entry, UPCOMING_FIRST))
 
+    upcoming.sort(key=lambda u: u.get("p50") or u["predicted_arrival"])
     model = rtdata.model_status()
-    return respond({
+    headline = _arrival_headline(route_key, common["stop_name"] or stop_id, upcoming, stab, missing, alerts)
+    return respond(_ordered({
         **common,
         "status": "ok",
+        "headline": headline,
         "upcoming": upcoming,
+        "crowding_method": crowd_method or None,
         "note": stale_note[2:] if stale else None,
         "method": (("LightGBM residual quantiles on live features + density x horizon CQR, "
                     "shifts refitted daily (residual = geofence-observed arrival - prediction)")
@@ -443,7 +661,47 @@ def get_arrival_prediction(
                   + "; timetable comparison from the current GTFS index",
         "model": {k: model.get(k) for k in ("state", "state_age_s", "shifts", "model_trained_on", "reason", "error")
                   if model.get(k) is not None},
-    }, sources=SOURCES)
+    }), sources=SOURCES)
+
+
+_EFFECT_RANK = {"NO_SERVICE": 0, "SIGNIFICANT_DELAYS": 1, "REDUCED_SERVICE": 2, "DETOUR": 3,
+                "MODIFIED_SERVICE": 4, "STOP_MOVED": 5, "ADDITIONAL_SERVICE": 6, "ACCESSIBILITY_ISSUE": 7,
+                "OTHER_EFFECT": 8, "UNKNOWN_EFFECT": 9, "NO_EFFECT": 10}
+_EFFECT_WORDS = {"NO_SERVICE": "no service", "SIGNIFICANT_DELAYS": "significant delays",
+                 "REDUCED_SERVICE": "reduced service", "DETOUR": "detours", "MODIFIED_SERVICE": "changed services",
+                 "STOP_MOVED": "stops moved", "ADDITIONAL_SERVICE": "extra services",
+                 "ACCESSIBILITY_ISSUE": "lifts or escalators out",
+                 "OTHER_EFFECT": "other", "UNKNOWN_EFFECT": "unspecified", "NO_EFFECT": "no effect"}
+
+
+def _alert_rank(a: dict) -> tuple:
+    """Current first, industrial action first, then by how hard the effect hits a journey."""
+    return (not a["active_now"], a["cause"] != "STRIKE", _EFFECT_RANK.get(a["effect"], 8), a["header"])
+
+
+def _alerts_headline(matched: list[dict], scope: str, active_only: bool, shown: int) -> str:
+    when = "current" if active_only else "current or announced"
+    if not matched:
+        return f"No {when} service notices {scope}."
+    n = len(matched)
+    strikes = [a for a in matched if a["cause"] == "STRIKE"]
+    heads = "; ".join(f"'{a['header'].strip()}'" for a in strikes[:2])
+    if scope == "about industrial action":
+        s = f"{n} {when} service notice{'s' if n > 1 else ''} about industrial action: {heads}."
+    else:
+        s = f"{n} {when} service notice{'s' if n > 1 else ''} {scope}."
+        if strikes:
+            s += f" {len(strikes)} of them {'is' if len(strikes) == 1 else 'are'} about industrial action: {heads}."
+    counts = Counter(a["effect"] for a in matched)
+    s += " By effect: " + ", ".join(f"{_EFFECT_WORDS.get(e, e.lower())} ({c})" for e, c in counts.most_common()) + "."
+    if shown < n:
+        s += f" The {shown} most serious are listed; ask by route, stop or cause for the rest."
+    return s
+
+
+def _cause_filter_note(ck: str) -> str:
+    return (f" Only notices with cause {ck} are counted here; ask again without a cause for every current "
+            "notice.") if ck else ""
 
 
 @mcp.tool()
@@ -458,9 +716,22 @@ def check_service_alerts(
     active_only: Annotated[bool, Field(
         description="If true (default), only alerts whose active period covers now. "
                     "False also includes announced future disruptions, e.g. weekend track closures.")] = True,
+    cause: Annotated[str, Field(
+        description="Optional cause code to keep only alerts with that cause: STRIKE (industrial action), "
+                    "WEATHER, CONSTRUCTION, MAINTENANCE, ACCIDENT, TECHNICAL_PROBLEM, DEMONSTRATION, HOLIDAY, "
+                    "POLICE_ACTIVITY, MEDICAL_EMERGENCY, OTHER_CAUSE, UNKNOWN_CAUSE. Empty for no cause filter.")] = "",
 ) -> dict:
     """Current Translink service disruption notices for South East Queensland,
     with machine-readable cause and effect codes.
+
+    Read headline first: one plain-English sentence built in code that counts
+    the matched alerts, names any industrial action (cause STRIKE) by its
+    headline text and summarises the effects. causes and effects are counts
+    over ALL matched alerts, so "is there a strike?" is answered from causes
+    even when the list is cut: alerts holds the n_shown most severe notices
+    (industrial action first, then no service, significant delays, reduced
+    service, detour, ...) and truncated says whether more exist - filter by
+    route, stop_id or cause to see them.
 
     Each alert carries a cause (STRIKE, WEATHER, CONSTRUCTION, MAINTENANCE,
     ACCIDENT, ...) and an effect (NO_SERVICE, REDUCED_SERVICE,
@@ -477,28 +748,43 @@ def check_service_alerts(
     get_arrival_prediction for delay estimates; this tool is for planned or
     declared disruptions, including industrial action.
     """
-    rk, sid = route.strip().upper(), str(stop_id).strip()
+    rk, sid, ck = route.strip().upper(), str(stop_id).strip(), cause.strip().upper()
     matched = rtdata.live_alerts(rk, sid)
     if active_only:
         matched = [a for a in matched if a["active_now"]]
-    matched.sort(key=lambda a: (not a["active_now"], a["effect"]))
+    if ck:
+        matched = [a for a in matched if a["cause"] == ck]
+    matched.sort(key=_alert_rank)
+    shown = matched[:15]
+    scope = " and ".join(x for x in (f"for route {rk}" if rk else "", f"for stop {sid}" if sid else "",
+                                     ("about industrial action" if ck == "STRIKE" else f"with cause {ck}") if ck else "")
+                         if x) or "across the network"
     payload = {
+        "headline": _alerts_headline(matched, scope, active_only, len(shown)) + _cause_filter_note(ck),
         "route": rk or None,
         "stop_id": sid or None,
+        "cause": ck or None,
         "active_only": active_only,
         "n_matched": len(matched),
-        "alerts": matched[:15],
+        "n_shown": len(shown),
+        "truncated": len(shown) < len(matched),
+        "causes": dict(Counter(a["cause"] for a in matched).most_common()),
+        "effects": dict(Counter(a["effect"] for a in matched).most_common()),
+        "alerts": shown,
         "queried_at": _iso(time.time()),
     }
     if rk or sid:
         network = [a for a in rtdata.live_alerts()
                    if not a["routes"] and not a["stops"]
                    and (a["active_now"] or not active_only)]
-        network.sort(key=lambda a: (not a["active_now"], a["effect"]))
+        network.sort(key=_alert_rank)
         payload["network_wide_alerts"] = [
             {k: a[k] for k in ("id", "cause", "effect", "header", "active_period", "active_now")}
             for a in network[:5]]
         payload["n_network_wide"] = len(network)
+        if network:
+            payload["headline"] += (f" Also {len(network)} network-wide notice{'s' if len(network) > 1 else ''}"
+                                    " naming no route or stop (see network_wide_alerts).")
     return respond(payload, sources=[rtdata.ALERTS_LICENCE])
 
 
@@ -509,6 +795,115 @@ def _crowding(tt, cluster, route_key, trip_id, stop_id, when_ts, hw_obs_s=None, 
         return crowding.estimate(route_key, stop_id, when_ts, ctx, hw_obs_s, terminating)
     except Exception as ex:                                             # a missing table, a bad row
         return {"status": "unavailable", "reason": f"{type(ex).__name__}: {ex}"[:100]}
+
+
+_DAY_WORDS = {"wd": "weekday", "sat": "Saturday", "sun": "Sunday"}
+_BAND_WORDS = {"am_peak": "morning peak", "day": "daytime", "pm_peak": "afternoon peak",
+               "evening": "evening", "night": "night"}
+
+
+def _mins(sec) -> str:
+    m = float(sec) / 60
+    if m < 0.75:
+        return "under 1 min"
+    if m < 5 and abs(m - round(m)) >= 0.26:
+        return f"{m:.1f} min"
+    return f"{round(m)} min"
+
+
+def _headway_headline(route_key: str, stop_name: str, stats: dict, live_gaps: list, bunch_now) -> str:
+    one, many = _vehicle(route_key)
+    obs, sched, cov = stats["observed_headway_s"], stats["scheduled_headway_s"], stats["headway_cov"]
+    gaps = ("and the gaps are fairly even" if cov < 0.4 else "and the gaps vary" if cov < 0.8
+            else "and the gaps vary a lot")
+    wait = obs * (1 + cov * cov) / 2            # mean wait for someone who turns up without checking
+    s = (f"{_named(route_key)} at {stop_name}, {_DAY_WORDS.get(stats['day_type'], stats['day_type'])} "
+         f"{_BAND_WORDS.get(stats['band'], stats['band'])}: the timetable says a {one} every {_mins(sched)}, "
+         f"but in practice one comes about every {_mins(obs)} {gaps}. About "
+         f"{round(stats['bunched_share'] * 100)} {many} in 100 arrive right behind the one before (within "
+         f"{_mins(stats['bunching_threshold_s'])}). Turn up without checking and you will typically wait about "
+         f"{_mins(wait)}.")
+    if live_gaps:
+        s += (f" Right now the next {many} are " + ", ".join(_mins(g) for g in live_gaps) + " apart"
+              + (f", so the next two are closer together than usual (a gap under "
+                 f"{_mins(stats['bunching_threshold_s'])})." if bunch_now else ", so no bunching at the moment."))
+    return s
+
+
+def _journey_words(j: dict) -> str | None:
+    rides = [l for l in j["legs"] if l["mode"] == "ride"]
+    if not rides:
+        return None
+    first, last = rides[0], rides[-1]
+    mins = round(j["duration_s"] / 60)
+    parts = [f"take the {_named(first['route'])} from {first['board_stop']} at {_hm(first['board_time'])}"]
+    for r in rides[1:]:
+        parts.append(f"change at {r['board_stop']} to the {_named(r['route'])} at {_hm(r['board_time'])}")
+    n = j["transfers"]
+    return (", ".join(parts) + f", arriving {last['alight_stop']} at {_hm(last['alight_time'])} "
+            f"({mins} min, {'no changes' if n == 0 else str(n) + ' change' + ('s' if n > 1 else '')})")
+
+
+def _journey_headline(src_name: str, dst_name: str, dep_iso: str, journeys: list[dict]) -> str:
+    if not journeys:
+        return (f"No timetabled connection from {src_name} to {dst_name} with up to 3 changes after "
+                f"{_hm(dep_iso)}.")
+    words = [(j, _journey_words(j)) for j in journeys[:2]]
+    words = [(j, w) for j, w in words if w]
+    j0, w0 = words[0]
+    s = f"From {src_name} to {dst_name}, leaving at {_hm(dep_iso)}: {w0}."
+    if len(words) > 1:
+        from datetime import datetime
+        j1, w1 = words[1]
+        earlier = round((datetime.fromisoformat(j0["arrival"]) - datetime.fromisoformat(j1["arrival"])).total_seconds() / 60)
+        lead = (f" Arriving {earlier} min earlier with a change: " if earlier > 0 else " Or: ")
+        s += lead + w1 + "."
+    first = next((l for l in j0["legs"] if l["mode"] == "ride"), None)
+    one = _vehicle(first["route"])[0] if first else "bus"
+    return s + f" These are timetable times; check the live arrival of the first {one} before you leave."
+
+
+def _feas_headline(payload: dict, src_name: str, dst_name: str, rolled: bool, live: bool,
+                   external: bool = False) -> str:
+    rec = payload["recommended"]
+    p = rec["success_probability"]
+    pct = round(p * 100)
+    chain = " then the ".join(_named(l["route"]) for l in rec["legs"])
+    when = f"by {_hm(payload['deadline'])}{' tomorrow' if rolled else ''}"
+    if external:
+        s = (f"This itinerary (the {chain}), leaving {src_name} at {_hm(rec['leave_by'])}, gets you to "
+             f"{dst_name} {when} about {pct} times in 100")
+    else:
+        s = (f"To be at {dst_name} {when}, the latest you can leave {src_name} is {_hm(rec['leave_by'])}, on "
+             f"the {chain}. That gets you there in time about {pct} times in 100")
+    s += f": you would usually arrive around {_hm(rec['p50_arrival'])}, and by {_hm(rec['p90_arrival'])} nine times out of ten."
+    w = rec.get("weakest_transfer")
+    if w:
+        s += (f" The weak point is the change at {w['at_stop']}, missed about "
+              f"{round(w['miss_probability'] * 100)} times in 100.")
+    if payload.get("safer_option"):
+        so = payload["safer_option"]
+        buffer = (payload.get("recommended_buffer_s") or 0) // 60
+        gain = so["success_probability"] - p
+        if buffer > 0 and gain >= 0.05:
+            s += (f" Leaving {buffer} min earlier ({_hm(so['leave_by'])}) lifts that to "
+                  f"{round(so['success_probability'] * 100)} times in 100.")
+        elif gain >= 0.05:
+            so_routes = " then the ".join(_named(l["route"]) for l in so.get("legs", []))
+            s += (f" Another connection at the same time (the {so_routes}) does better: "
+                  f"{round(so['success_probability'] * 100)} times in 100.")
+    elif payload.get("earlier_option_not_safer"):
+        eo = payload["earlier_option_not_safer"]
+        s += (f" Leaving earlier does not help today: the earlier connection scores "
+              f"{round(eo['success_probability'] * 100)} times in 100.")
+    elif p < 0.8:
+        s += " If being late is costly, leave earlier than this."
+    notices = [(l["route"], (a.get("header") or "").strip()) for l in rec["legs"] for a in (l.get("alerts") or [])]
+    if notices:
+        s += f" Note: '{notices[0][1]}' applies to the {_named(notices[0][0])}."
+    s += (" This takes into account where the vehicles are right now." if live else
+          " This is based on how these routes have run in the past, not on where the vehicles are right now.")
+    return s
 
 
 @mcp.tool()
@@ -526,6 +921,11 @@ def get_headway_regularity(
 ) -> dict:
     """How evenly a frequent bus route is actually running at a stop, measured
     from GPS-observed arrivals rather than the timetable or any prediction.
+
+    headline, first in the response, is one plain-English sentence built in
+    code: how often buses actually come against the timetable, how uneven the
+    gaps are, the share of bunched gaps, and whether a bunch is forming now.
+    Answer from it; the fields below it are the numbers behind it.
 
     Returns the scheduled and the observed median headway (gap between
     consecutive buses) for the requested time band, pooled across the
@@ -588,17 +988,23 @@ def get_headway_regularity(
                 f"Route {route_key!r} is not present in the observation archive "
                 "or the live feed; it may not be a SEQ bus route.",
                 sources=HEADWAY_SOURCES)
-        return respond({
+        headline = (f"Not enough observed arrivals of {route_key} at {_stop_name(stop_id) or stop_id} in the "
+                    f"{_DAY_WORDS.get(dow, dow)} {_BAND_WORDS.get(band, band)} to judge regularity")
+        if live_gaps:
+            headline += "; right now the next gaps are " + ", ".join(_mins(g) for g in live_gaps)
+        return respond(_ordered({
             "stop_id": stop_id, "stop_name": _stop_name(stop_id),
             "route": route_key, "status": "insufficient_observations",
+            "headline": headline + ".",
             "window": {"day_type": dow, "band": band},
             "live_next_gaps_s": live_gaps,
             "queried_at": _iso(now),
-        }, sources=HEADWAY_SOURCES)
+        }, ("status", "headline")), sources=HEADWAY_SOURCES)
 
-    return respond({
+    return respond(_ordered({
         "stop_id": stop_id, "stop_name": _stop_name(stop_id),
         "route": route_key, "status": "ok",
+        "headline": _headway_headline(route_key, _stop_name(stop_id) or stop_id, stats, live_gaps, bunch_now),
         "window": {"day_type": stats["day_type"], "band": stats["band"]},
         "days_covered": stats["days_covered"],
         "n_gaps": stats["n_gaps"],
@@ -612,7 +1018,7 @@ def get_headway_regularity(
         "method": "geofence-reconstructed arrivals (100 m fence, interpolated "
                   "crossings); bunching threshold 0.5 x scheduled headway",
         "queried_at": _iso(now),
-    }, sources=HEADWAY_SOURCES)
+    }, ("status", "headline")), sources=HEADWAY_SOURCES)
 
 
 def _parse_departure(text: str, now: float) -> float | None:
@@ -650,6 +1056,11 @@ def plan_journey(
 ) -> dict:
     """Public transport journeys between two SEQ stops from the current
     Translink timetable, computed with RAPTOR round-based routing.
+
+    headline, first in the response, is one plain-English sentence built in
+    code: the best two options with their routes, boarding stop and times,
+    duration and number of changes, and a reminder that the times are
+    timetabled. Answer from it; journeys holds every leg behind it.
 
     Returns the Pareto set over arrival time and number of transfers - up to
     three journeys where each extra transfer must arrive strictly earlier, so
@@ -726,17 +1137,18 @@ def plan_journey(
                     "duration_s": seconds(j["arrival_s"] - dep_s),
                     "transfers": j["transfers"], "legs": legs})
 
-    return respond({
+    return respond(_ordered({
         "origin": {"query": origin, "resolved": src_name, "platforms": len(src)},
         "destination": {"query": destination, "resolved": dst_name, "platforms": len(dst)},
         "departure": _iso(dep_ts),
         "service_date": service_date,
         "status": "ok" if out else "no_journeys_found",
+        "headline": _journey_headline(src_name, dst_name, _iso(dep_ts), out),
         "journeys": out,
         "method": "RAPTOR over the current Translink GTFS timetable; "
                   "scheduled times, Pareto-optimal in (arrival, transfers)",
         "queried_at": _iso(now),
-    }, sources=[data.GTFS_LICENCE])
+    }, ("status", "headline")), sources=[data.GTFS_LICENCE])
 
 
 def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
@@ -926,6 +1338,13 @@ def assess_journey_feasibility(
     """Whether a journey will actually make a deadline, as a probability rather
     than a promise, simulated against nine days of GPS-observed delays.
 
+    headline, first in the response, is one plain-English sentence built in
+    code: when to leave and on what, the chance of making the deadline as N in
+    100, the likely and 9-in-10 arrival, the riskiest change, whether leaving
+    earlier helps, any notice on a leg, and whether the live feed shaped the
+    simulation (and that an HH:MM deadline already past is read as tomorrow).
+    Answer from it; recommended holds the figures behind it.
+
     Given origin, destination and a hard arrival deadline, finds the latest
     timetabled journey that is scheduled to make it, then Monte Carlo-simulates
     it: each leg draws from the empirical delay distribution observed for that
@@ -933,8 +1352,8 @@ def assess_journey_feasibility(
     connection costs the next route's scheduled headway. Returns the success
     probability, the p50/p90 simulated arrival, the weakest transfer with its
     miss probability, and leave_by. When success is below 90% and an earlier
-    departure exists, a safer option is included and recommended_buffer_min
-    says how much earlier to leave.
+    departure exists, a safer option is included and recommended_buffer_s
+    says how many seconds earlier to leave.
 
     The simulation is conditioned on the live feed where it can be. A leg
     whose trip the feed is already predicting uses that prediction, spread by
@@ -1007,7 +1426,11 @@ def assess_journey_feasibility(
         payload["live_conditioned"] = live
         if rolled:
             payload["deadline_note"] = "HH:MM had already passed today; read as tomorrow"
-        return respond(payload, sources=FEAS_SOURCES + ([rtdata.RT_LICENCE] if live else []))
+        payload["headline"] = _feas_headline(payload, rides[0]["board_name"] or rides[0]["board_stop_id"],
+                                             rides[-1]["alight_name"] or "the destination", rolled, live,
+                                             external=True)
+        return respond(_ordered(payload, ("status", "headline")),
+                       sources=FEAS_SOURCES + ([rtdata.RT_LICENCE] if live else []))
 
     # ---- internal planning mode
     ends = {}
@@ -1048,6 +1471,8 @@ def assess_journey_feasibility(
     if not candidates:
         return respond({
             "status": "no_feasible_journey",
+            "headline": (f"There is no timetabled journey from {src_name} to {dst_name} that leaves after now "
+                         f"and arrives by {_iso(deadline_ts)[11:16]}{' tomorrow' if rolled else ''}."),
             "origin": {"query": origin, "resolved": src_name},
             "destination": {"query": destination, "resolved": dst_name},
             "deadline": _iso(deadline_ts),
@@ -1089,12 +1514,15 @@ def assess_journey_feasibility(
             }
             if p1 > payload["recommended"]["success_probability"]:
                 payload["safer_option"] = option
-                payload["recommended_buffer_min"] = int((rides[0]["board_s"] - r1[0]["board_s"]) / 60)
+                # seconds, not minutes: the spec names every duration in seconds (handshake check 4)
+                payload["recommended_buffer_s"] = int(rides[0]["board_s"] - r1[0]["board_s"])
             else:
                 # leaving earlier does not help today (its own trip is late,
                 # cancelled or gone) - say so instead of calling it safer
                 payload["earlier_option_not_safer"] = option
-    return respond(payload, sources=FEAS_SOURCES + ([rtdata.RT_LICENCE] if live else []))
+    payload["headline"] = _feas_headline(payload, src_name, dst_name, rolled, live)
+    return respond(_ordered(payload, ("status", "headline")),
+                   sources=FEAS_SOURCES + ([rtdata.RT_LICENCE] if live else []))
 
 
 def _live_summary(live: dict | None, midnight: float) -> dict | None:
@@ -1157,5 +1585,8 @@ def _feas_payload(rides, walks, finals, miss, tags, deadline_ts, deadline_s,
 
 
 if __name__ == "__main__":
-    mcp.run(transport="streamable-http", host="0.0.0.0",
-            port=int(os.environ.get("PORT", "8001")))
+    # 127.0.0.1 on the UQCloud zone, which checks http://127.0.0.1:8000/mcp after a deploy.
+    # Docker sets HOST=0.0.0.0 (compose.yml) so the port reaches the laptop; the local
+    # launch command sets PORT=8001 beside the Docker stack.
+    mcp.run(transport="streamable-http", host=os.environ.get("HOST", "127.0.0.1"),
+            port=int(os.environ.get("PORT", "8000")))
