@@ -1,8 +1,0 @@
-{
-  "run": "/Users/paris404/Desktop/REIT7820/data/aim2/diagnostics/graph_h1_20260907T032317Z",
-  "baseline": "/Users/paris404/Desktop/REIT7820/data/aim2/diagnostics/graph_h1_20260907T032317Z/baseline67",
-  "default_feature_count": 67,
-  "cqr": false,
-  "scope": "offline research only; live agent unchanged",
-  "protocol_sha256": "5d5fddbca8f0e9845821368d5378606a39bacf5307d1a157d50d89d00c217627"
-}

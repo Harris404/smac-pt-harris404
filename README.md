@@ -75,7 +75,7 @@ container port reaches the laptop, and the zone keeps the loopback default.
 Everything the tools need to answer a question is fetched on demand: the live feed, the
 timetable, the alerts. Two things live outside the repository and are optional:
 
-- the author's GTFS-RT revision archive (`seq_rt.db`, 19 GB, collected since 18 Aug 2026)
+- the author's GTFS-RT revision archive (`seq_rt.db`, 38 GB, collected since 18 Aug 2026)
   with its residual statistics and reconstructed arrivals, mounted at `/rtdata`;
 - the served residual quantile model and its daily calibration shifts, mounted at `/aim2`.
 
@@ -177,7 +177,7 @@ plan:
    name.
 2. **A release asset** on the GitHub repository (a tagged release, `aim2-bundle-<date>`),
    which the zone can fetch with a deploy key but which is not a committed binary. The archive
-   itself (19 GB) stays on the author's machine.
+   itself (38 GB) stays on the author's machine.
 3. **A fetch step**, `src/aim2/fetch_bundle.py`, run by hand on the zone after `mcp-deploy`:
    downloads the newest asset into `src/.cache/aim2/` (the only writable folder), verifies
    the manifest, and exits non-zero on a mismatch. `SMAC_AIM2_DIR` and `SMAC_LIVE_DIR` then
@@ -215,17 +215,23 @@ docker compose exec -T public_transport python ask.py < prompt.txt
 
 ## The research behind the tools
 
-- Aim 1, prediction instability: every revision of every prediction is archived; only 10.7%
-  of predictions are right when first published, and the median prediction settles 463 s
-  before arrival. `prediction_stability` is exp(-mean |revision| / 120 s) over 15 minutes.
+- Aim 1, prediction instability: every revision of every prediction is archived (181M
+  revisions over seven weeks); only 11% of predictions are right when first published, and
+  half are still wrong by more than a minute 7.8 minutes before the bus arrives.
+  `prediction_stability` is exp(-mean |revision| / 120 s) over 15 minutes, the definition
+  that ranks realised error best of four candidates.
 - Aim 2, residual quantiles: LightGBM quantile boosters on 90 causal features, calibrated by
   stop-density x horizon conformal shifts refitted daily, retrained weekly behind a gate.
   On four held-out weekdays the median is 34% closer to the observed arrival than the
   operator's time; the graph model (STGCN, with and without spatial relations) trained to
-  convergence ties itself and trails by 5-6%, so it is reported, not served.
-- Aim 3, tool descriptions: 60 gold queries x three description conditions x four models.
+  convergence ties itself and trails by 5-6%, so it is reported, not served. The graph's
+  information adds 0.1% when handed to the boosters as columns and 0.4% as a propagated
+  stop embedding; a plain MLP on the same inputs trails the boosters by only 1%, so the
+  gap is the graph model's data path, not the graph.
+- Aim 3, tool descriptions: 60 gold queries x three description conditions x three models.
   Tool selection rises from 0.65-0.83 with names alone to 1.00 with the served
-  descriptions; relay quality is insensitive to the description.
+  descriptions; the deterministic relay score rises from 0.88 to 0.96, the judged one moves
+  less.
 - Crowding: the SEQ feed publishes no occupancy, so the field combines Translink's go-card
   loads, the capacity tracker, and a model trained on Sydney's occupancy feed whose ranking
   agrees with the tracker in Brisbane.
