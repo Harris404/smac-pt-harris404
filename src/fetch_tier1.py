@@ -1,8 +1,16 @@
 """
 fetch_tier1.py - put the tier-1 data bundle on a machine that has no archive (the zone).
 
+    python fetch_tier1.py https://api.github.com/repos/<owner>/<repo>/releases/tags/zone-bundle
     python fetch_tier1.py https://github.com/<owner>/<repo>/releases/download/<tag>/smac-tier1-<date>.tar.gz
     python fetch_tier1.py /path/to/smac-tier1-<date>.tar.gz          # a local copy works too
+
+Three source forms. A GitHub release's tag endpoint (the first line; the only form that
+works on a private repository, with a token in TIER1_TOKEN): the script reads the
+release's asset list and downloads the asset named smac-tier1-latest.tar.gz (--asset
+changes the name) through its API URL. A direct https address of the bundle: on a public
+repository the browser download address, or any web server. A local file. On the zone
+bundle_refresh.py uses the same functions to follow the release without a restart.
 
 Tier 1 is the small, archive-derived data that get_arrival_prediction needs for the
 lookup residual quantiles, the ghost risk and the crowding field (about 11 MB):
@@ -14,9 +22,11 @@ lookup residual quantiles, the ghost risk and the crowding field (about 11 MB):
     aim2/results/occupancy-v1/no_seat_lgbm_no_dwell.txt
 
 A tier-3 bundle (manifest tier 3) carries one more file, which makes the Monte Carlo of
-assess_journey_feasibility draw from real observed delays on a machine without arrivals.db:
+assess_journey_feasibility draw from real observed delays on a machine without arrivals.db
+and gives get_headway_regularity (and the missed-transfer wait) the observed headways:
 
-    delay_samples.db                              arrivals.db thinned per stratum (aim2/export_tier3.py)
+    delay_samples.db                              arrivals.db thinned per stratum (aim2/export_tier3.py),
+                                                  plus the precomputed headway tables (aim2/export_headways.py)
 
 A tier-2 bundle (manifest tier 2, built with `bundle_tier1.py --tier2`) also carries the
 served LightGBM run and the files aim2/live.py reads beside it, in the data/aim2 layout:
@@ -44,8 +54,9 @@ mismatch, 1 on any other failure, 0 when the files are in place.
 
 Standard library only, so it runs in the deployed venv as it is.
 
-What it does NOT provide: the observed headways and the confirmed-visit features of the
-model need the reconstructed arrivals (arrivals.db), which stay on the laptop.
+What it does NOT provide: the confirmed-visit features of the model need the
+reconstructed arrivals (arrivals.db), which stay on the laptop; the observed headways
+come precomputed (the last few weeks of the archive at build time), not live.
 """
 
 from __future__ import annotations
@@ -59,6 +70,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -96,6 +108,11 @@ TIER2_RESULTS_RE = re.compile(r"^aim2/(results/live-retrain/\d{4}-\d{2}-\d{2})/(
 TIER2_SHIFTS_RE = re.compile(r"^aim2/live/shifts_\d{4}-\d{2}-\d{2}\.json$")
 TIER2_PREFIXES = ("aim2/live/", "aim2/results/live-retrain/")      # cleared when a bundle without tier 2 lands
 CHUNK = 1 << 20
+# The rolling release (aim2/publish_bundle.py): a fixed tag with a fixed asset name, and
+# MANIFEST.json uploaded beside it so a reader can tell whether the bundle changed without
+# downloading it. A source address of this shape is a GitHub release's tag endpoint.
+DEFAULT_ASSET = "smac-tier1-latest.tar.gz"
+RELEASE_TAG_RE = re.compile(r"^https?://[^/]+/.+/releases/tags/[^/?#]+/?$")
 
 
 class BundleError(Exception):
@@ -163,20 +180,67 @@ def sha256_of(path: Path) -> str:
     return h.hexdigest()
 
 
-def _download(url: str, into: Path) -> Path:
-    """Stream the bundle to a file under src/.cache/. A bearer token in TIER1_TOKEN is sent
-    when set (a release asset on a private repository, fetched through the GitHub API
-    asset URL); the value is never printed."""
-    name = os.path.basename(url.split("?", 1)[0]) or "bundle.tar.gz"
-    target = into / name
-    headers = {"Accept": "application/octet-stream", "User-Agent": "smac-fetch-tier1"}
+class _RedirectWithoutToken(urllib.request.HTTPRedirectHandler):
+    """urllib re-sends every request header on a redirect. The GitHub API answers an asset
+    request with a 302 to a signed storage address on another host, which refuses a
+    request that also carries an Authorization header; so the token is dropped whenever a
+    redirect leaves the host it was meant for."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            new.remove_header("Authorization")
+        return new
+
+
+_opener = urllib.request.build_opener(_RedirectWithoutToken)
+
+
+def open_url(url: str, accept: str = "application/octet-stream", timeout: float = 120):
+    """Open a URL for reading. A bearer token in TIER1_TOKEN is sent when set (a private
+    repository's release, through the GitHub API); the value is never printed. The Accept
+    header is what makes the API hand over an asset's bytes instead of its JSON record."""
+    headers = {"Accept": accept, "User-Agent": "smac-fetch-tier1"}
     token = os.environ.get("TIER1_TOKEN")
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=120) as resp, open(target, "wb") as out:
+    return _opener.open(urllib.request.Request(url, headers=headers), timeout=timeout)
+
+
+def release_assets(tag_url: str) -> dict[str, str]:
+    """{asset name: API download URL} of the GitHub release at its tag endpoint
+    (https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>). The API URLs work on
+    a private repository with TIER1_TOKEN; they change on every re-upload, which is why the
+    zone is given the tag endpoint and not an asset address."""
+    with open_url(tag_url, accept="application/vnd.github+json", timeout=60) as resp:
+        release = json.load(resp)
+    return {a["name"]: a["url"] for a in release.get("assets", []) if "name" in a and "url" in a}
+
+
+def resolve_source(url: str, asset: str = DEFAULT_ASSET) -> tuple[str, str]:
+    """(bundle URL, manifest URL) for a source address: a release tag endpoint names the
+    assets `asset` and MANIFEST.json; any other address is the bundle itself with
+    MANIFEST.json expected beside it in the same folder."""
+    if RELEASE_TAG_RE.match(url):
+        assets = release_assets(url)
+        if asset not in assets:
+            raise BundleError(f"the release at {url} has no asset {asset}; it has {sorted(assets)}")
+        if MANIFEST_NAME not in assets:
+            raise BundleError(f"the release at {url} has no {MANIFEST_NAME} asset beside {asset}")
+        return assets[asset], assets[MANIFEST_NAME]
+    return url, url.rsplit("/", 1)[0] + "/" + MANIFEST_NAME
+
+
+def download(url: str, into: Path, name: str | None = None) -> Path:
+    """Stream the bundle at `url` to a file under src/.cache/ (see open_url for the token)."""
+    name = name or os.path.basename(url.split("?", 1)[0]) or "bundle.tar.gz"
+    target = into / name
+    with open_url(url) as resp, open(target, "wb") as out:
         shutil.copyfileobj(resp, out, CHUNK)
     return target
+
+
+_download = download            # the earlier name
 
 
 def _safe_member(m: tarfile.TarInfo) -> bool:
@@ -289,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dest", default=str(TIER1_DIR),
                     help=f"where to unpack; must be under {CACHE_DIR} (default: {TIER1_DIR})")
     ap.add_argument("--keep", action="store_true", help="keep the downloaded archive next to the unpacked files")
+    ap.add_argument("--asset", default=DEFAULT_ASSET,
+                    help=f"asset name to take from a release tag endpoint (default {DEFAULT_ASSET})")
     args = ap.parse_args(argv)
 
     dest = Path(args.dest)
@@ -297,8 +363,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.source.startswith(("http://", "https://")):
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
             incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=CACHE_DIR))
-            print(f"downloading {args.source}")
-            bundle = downloaded = _download(args.source, incoming)
+            url, _manifest_url = resolve_source(args.source, args.asset)
+            print(f"downloading {url}" + (f" ({args.asset} of the release {args.source})" if url != args.source else ""))
+            bundle = downloaded = download(url, incoming, args.asset if url != args.source else None)
         else:
             bundle = Path(args.source)
             if not bundle.is_file():

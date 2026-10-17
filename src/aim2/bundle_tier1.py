@@ -17,8 +17,9 @@ nightly rtstats-refresh job is rewriting it. The output folder (bundles/ at the 
 root by default) is git-ignored: bundles are release assets, not commits.
 
 Tier 3: when bundles/delay_samples.db exists (built by aim2/export_tier3.py from
-arrivals.db) it is packed too and the manifest says tier 3; without it the bundle is a
-tier-1 bundle as before. --tier1-only leaves it out on purpose. The bundle name is the
+arrivals.db: the delay samples and, since 17 Oct 2026, the observed-headway tables of
+aim2/export_headways.py) it is packed too and the manifest says tier 3; without it the
+bundle is a tier-1 bundle as before. --tier1-only leaves it out on purpose. The bundle name is the
 same either way; fetch_tier1.py reads the tier from the manifest.
 
 Tier 2 (--tier2): the served LightGBM run named by data/aim2/live/model.json (the three
@@ -121,17 +122,23 @@ def _check_consistent(paths: dict[str, Path]) -> None:
         cx = sqlite3.connect(f"file:{export}?mode=ro", uri=True)
         try:
             tables = {r[0] for r in cx.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            missing = {"delay_samples", "origin_samples", "network_pool", "meta"} - tables
+            missing = {"delay_samples", "origin_samples", "network_pool", "meta",
+                       "headway_stats", "headway_route"} - tables
             if missing:
-                raise SystemExit(f"delay_samples.db lacks tables {sorted(missing)}; rebuild it with aim2/export_tier3.py")
+                raise SystemExit(f"delay_samples.db lacks tables {sorted(missing)}; rebuild it with aim2/export_tier3.py "
+                                 "(aim2/export_headways.py adds the headway tables to an existing file)")
             n = cx.execute("SELECT COUNT(*) FROM delay_samples").fetchone()[0]
             if not n:
                 raise SystemExit("delay_samples.db holds no strata; rebuild it with aim2/export_tier3.py")
+            n_hw = cx.execute("SELECT COUNT(*) FROM headway_stats").fetchone()[0]
+            if not n_hw:
+                raise SystemExit("delay_samples.db holds no headway strata; rebuild it with aim2/export_headways.py")
             meta = dict(cx.execute("SELECT key, value FROM meta"))
         finally:
             cx.close()
         print(f"tier 3: delay_samples.db built {meta.get('built_at')} from archive of {meta.get('source_mtime')}, "
-              f"{n:,} arrival strata, {meta.get('per_stratum')} samples per stratum at most")
+              f"{n:,} arrival strata, {meta.get('per_stratum')} samples per stratum at most; "
+              f"{n_hw:,} headway strata over the last {meta.get('headway_days')} days")
     if "aim2/live/model.json" in paths:
         run = [n for n in paths if n.endswith("/lgbm_bundle.json")][0]
         b = json.loads(paths[run].read_text())

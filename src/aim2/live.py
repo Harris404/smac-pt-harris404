@@ -820,3 +820,12 @@ def service(start: bool = True) -> LiveService | None:
 
 def last_error() -> str | None:
     return _service_error
+
+
+def files_changed() -> None:
+    """Called by bundle_refresh.py after it swapped a new bundle into place: the next call
+    re-reads the newest shifts file instead of waiting out the 5-minute cache, and the
+    loop's next pass sees live/model.json's new stamp (a new run is loaded there)."""
+    svc = _service
+    if svc is not None:
+        svc.shifts_checked = 0.0

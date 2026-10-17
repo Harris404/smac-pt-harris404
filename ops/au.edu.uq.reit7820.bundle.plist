@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Daily: rebuild the zone's data bundle and replace the assets of the GitHub
+         release `zone-bundle` (src/aim2/publish_bundle.py). 05:00, thirty minutes after
+         au.edu.uq.reit7820.calibrate (04:30, done by about 04:50) has written the day's
+         shifts; the script also waits while a calibration is still running.
+         Kept in the repository, not installed by it. Install once (copy, then bootstrap;
+         launchd reads the copy, so edit this file and copy again to change it):
+           cp ops/au.edu.uq.reit7820.bundle.plist ~/Library/LaunchAgents/
+           launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/au.edu.uq.reit7820.bundle.plist
+         Run it now, to check:  launchctl kickstart gui/$(id -u)/au.edu.uq.reit7820.bundle
+         Remove:                launchctl bootout gui/$(id -u)/au.edu.uq.reit7820.bundle
+         Log: data/collector/bundle-publish.log. gh must be logged in (gh auth status). -->
+    <key>Label</key>
+    <string>au.edu.uq.reit7820.bundle</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/paris404/Desktop/REIT7820/agent/src/.venv/bin/python</string>
+        <string>/Users/paris404/Desktop/REIT7820/agent/src/aim2/publish_bundle.py</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/paris404/Desktop/REIT7820/agent/src</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- launchd's own PATH has no Homebrew: gh lives in /opt/homebrew/bin -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartCalendarInterval</key>
+    <dict><key>Hour</key><integer>5</integer><key>Minute</key><integer>0</integer></dict>
+    <key>RunAtLoad</key>
+    <false/>
+    <key>StandardOutPath</key>
+    <string>/Users/paris404/Desktop/REIT7820/data/collector/bundle-publish.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/paris404/Desktop/REIT7820/data/collector/bundle-publish.log</string>
+</dict>
+</plist>

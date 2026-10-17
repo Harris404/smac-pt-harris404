@@ -133,6 +133,11 @@ if GTFS_REFRESH_S > 0:
     threading.Thread(target=_timetable_refresh_loop, daemon=True, name="gtfs-refresh").start()
 # ------------------------------------------------------ end timetable index refresh
 
+# The data bundle (rt_stats, aim2 tables, delay samples, model files, daily shifts) follows
+# its GitHub release the same way when SMAC_BUNDLE_URL is set: src/bundle_refresh.py.
+import bundle_refresh                                               # noqa: E402
+bundle_refresh.start()
+
 # Routes the demo questions, the evaluation and the handshake examples touch: their delay
 # samples are read once in the background so a first feasibility question does not wait
 # 10-50 s for archive scans (one per route, cached for the life of the process).
@@ -1101,7 +1106,9 @@ def get_headway_regularity(
             "queried_at": _iso(now),
         }, ("status", "headline")), sources=HEADWAY_SOURCES)
 
-    return respond(_ordered({
+    exported = stats["stratum"].endswith(":export")
+    window_days = rtdata.export_headway_window() if exported else None
+    payload = {
         "stop_id": stop_id, "stop_name": _stop_name(stop_id),
         "route": route_key, "status": "ok",
         "headline": _headway_headline(route_key, _stop_name(stop_id) or stop_id, stats, live_gaps, bunch_now),
@@ -1113,12 +1120,19 @@ def get_headway_regularity(
         "headway_cov": stats["headway_cov"],
         "bunched_share": stats["bunched_share"],
         "bunching_threshold_s": stats["bunching_threshold_s"],
+        "stratum": stats["stratum"],
         "live_next_gaps_s": live_gaps,
         "live_bunch_forming": bunch_now,
         "method": "geofence-reconstructed arrivals (100 m fence, interpolated "
-                  "crossings); bunching threshold 0.5 x scheduled headway",
+                  "crossings); bunching threshold 0.5 x scheduled headway"
+                  + (f"; statistics precomputed from the last {window_days or 'few'} days of the archive "
+                     "(tier-3 export), the archive itself is not on this machine" if exported else ""),
         "queried_at": _iso(now),
-    }, ("status", "headline")), sources=HEADWAY_SOURCES)
+    }
+    if exported:                      # the export carries the gap spread as well
+        payload["observed_headway_p10_s"] = stats["observed_p10_s"]
+        payload["observed_headway_p90_s"] = stats["observed_p90_s"]
+    return respond(_ordered(payload, ("status", "headline")), sources=HEADWAY_SOURCES)
 
 
 def _parse_departure(text: str, now: float) -> float | None:
@@ -1251,6 +1265,21 @@ def plan_journey(
     }, ("status", "headline")), sources=[data.GTFS_LICENCE])
 
 
+DEFAULT_HEADWAY_S = 900      # charged for a missed or vanished service when no headway is known
+
+
+def _missed_headway(route: str, stop_id: str, when_ts: float) -> tuple[int, str]:
+    """(seconds, source) a passenger waits for the next service of `route` at `stop_id`
+    after missing one around `when_ts`: the scheduled median headway observed at that
+    stop in that stratum; without the archive, the route's pooled headway from the
+    tier-3 export when the stop has no row; else DEFAULT_HEADWAY_S."""
+    dow, band = rtdata.band_for(when_ts)
+    hs = rtdata.headway_stats(route, stop_id, dow, band) or rtdata.route_headway(route, dow, band)
+    if hs:
+        return int(hs["scheduled_headway_s"]), hs["stratum"]
+    return DEFAULT_HEADWAY_S, "default"
+
+
 def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
                 midnight: float, rng, n_sims: int = 2000):
     """Monte Carlo a journey against observed delay distributions.
@@ -1258,7 +1287,8 @@ def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
     `rides`: [{route, board_s, alight_s, board_stop_id}] in order.
     `walks`: seconds of walking after each ride (len == len(rides), last =
     egress walk). Missing a transfer costs the next route's scheduled headway.
-    Returns per-sim final arrivals (seconds) and per-transfer miss shares.
+    Returns per-sim final arrivals (seconds), per-transfer miss shares, the
+    delay strata drawn, and per transfer the headway charged and its source.
     """
     import numpy as np
     n = len(rides)
@@ -1287,22 +1317,22 @@ def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
                 # the promised bus never comes: wait one scheduled headway for the next
                 # one, which then runs with the route's usual delay
                 noshow = rng.random(n_sims) < p
-                d = np.where(noshow, live.get("headway_s", 900) + rng.choice(pool, n_sims), d)
+                d = np.where(noshow, live.get("headway_s", DEFAULT_HEADWAY_S) + rng.choice(pool, n_sims), d)
                 tag += f"+noshow{p:.3f}"
         elif live.get("status") in ("cancelled", "passed", "no_service"):
             # This trip will not carry you: wait one scheduled headway for the
             # next one, which then runs with the route's usual delay.
-            d = live.get("headway_s", 900) + rng.choice(pool, n_sims)
+            d = live.get("headway_s", DEFAULT_HEADWAY_S) + rng.choice(pool, n_sims)
             tag = f"{tag}+{live['status']}"
         else:
             d = rng.choice(pool, n_sims)
         draws.append(d)
         tags.append(tag)
-    headways = []
+    headways, transfers = [], []
     for i in range(1, n):
-        dow, band = rtdata.band_for(midnight + rides[i]["board_s"])
-        hs = rtdata.headway_stats(rides[i]["route"], rides[i]["board_stop_id"], dow, band)
-        headways.append(hs["scheduled_headway_s"] if hs else 900)
+        hw, source = _missed_headway(rides[i]["route"], rides[i]["board_stop_id"], midnight + rides[i]["board_s"])
+        headways.append(hw)
+        transfers.append({"wait_if_missed_s": hw, "headway_source": source})
 
     late = np.zeros(n_sims)                      # accumulated extra lateness
     miss_share = []
@@ -1319,7 +1349,7 @@ def _mc_journey(rides: list[dict], walks: list[int], deadline_s: int,
         else:
             late = draws[i]
     finals = rides[-1]["alight_s"] + late + walks[-1]
-    return finals, miss_share, tags
+    return finals, miss_share, tags, transfers
 
 
 def _journey_to_rides(journey: dict, tt) -> tuple[list[dict], list[int], int]:
@@ -1410,9 +1440,7 @@ def _live_condition(rides: list[dict], midnight: float, now: float) -> bool:
                 live = {"status": "passed"}
         if (live["status"] in ("cancelled", "passed", "no_service")
                 or live.get("no_show", {}).get("probability", 0.0) > 0):
-            dow, band = rtdata.band_for(board_ts)
-            hs = rtdata.headway_stats(route, r.get("board_stop_id", ""), dow, band)
-            live["headway_s"] = hs["scheduled_headway_s"] if hs else 900
+            live["headway_s"], live["headway_source"] = _missed_headway(route, r.get("board_stop_id", ""), board_ts)
         r["live"] = live
         any_live |= live["status"] in ("predicted", "cancelled", "passed", "no_service")
     return any_live
@@ -1520,9 +1548,9 @@ def assess_journey_feasibility(
             return out_of_scope(f"journey_json could not be parsed: {exc}",
                                 sources=FEAS_SOURCES)
         live = _live_condition(rides, midnight, now)
-        finals, miss, tags = _mc_journey(rides, walks, deadline_s, midnight, rng)
+        finals, miss, tags, transfers = _mc_journey(rides, walks, deadline_s, midnight, rng)
         payload = _feas_payload(rides, walks, finals, miss, tags, deadline_ts,
-                                deadline_s, midnight, None, None, external=True)
+                                deadline_s, midnight, None, None, external=True, transfers=transfers)
         payload["live_conditioned"] = live
         if rolled:
             payload["deadline_note"] = "HH:MM had already passed today; read as tomorrow"
@@ -1586,9 +1614,9 @@ def assess_journey_feasibility(
         return out_of_scope("The only feasible connection is a walk; nothing to simulate.",
                             sources=FEAS_SOURCES)
     live = _live_condition(rides, midnight, now)
-    finals, miss, tags = _mc_journey(rides, walks, deadline_s, midnight, rng)
+    finals, miss, tags, transfers = _mc_journey(rides, walks, deadline_s, midnight, rng)
     payload = _feas_payload(rides, walks, finals, miss, tags, deadline_ts,
-                            deadline_s, midnight, journey, lead_walk)
+                            deadline_s, midnight, journey, lead_walk, transfers=transfers)
     payload["origin"] = {"query": origin, "resolved": src_name}
     payload["destination"] = {"query": destination, "resolved": dst_name}
     payload["live_conditioned"] = live
@@ -1603,7 +1631,7 @@ def assess_journey_feasibility(
         r1, w1, lw1 = _journey_to_rides(j1, tt)
         if r1:
             _live_condition(r1, midnight, now)
-            f1, m1, _ = _mc_journey(r1, w1, deadline_s, midnight, rng)
+            f1, m1, _, _ = _mc_journey(r1, w1, deadline_s, midnight, rng)
             p1 = round(float((f1 <= deadline_s).mean()), 3)
             option = {
                 "leave_by": _iso(midnight + r1[0]["board_s"] - lw1),
@@ -1646,7 +1674,7 @@ def _live_summary(live: dict | None, midnight: float) -> dict | None:
 
 
 def _feas_payload(rides, walks, finals, miss, tags, deadline_ts, deadline_s,
-                  midnight, journey, lead_walk, external=False):
+                  midnight, journey, lead_walk, external=False, transfers=None):
     import numpy as np
     prob = float((finals <= deadline_s).mean())
     weakest = None
@@ -1655,6 +1683,8 @@ def _feas_payload(rides, walks, finals, miss, tags, deadline_ts, deadline_s,
         weakest = {"at_stop": rides[i + 1]["board_name"] or rides[i + 1]["board_stop_id"],
                    "from_route": rides[i]["route"], "to_route": rides[i + 1]["route"],
                    "miss_probability": round(miss[i], 3)}
+        if transfers:                 # what a miss costs and where that headway came from
+            weakest.update(transfers[i])
     return {
         "status": "ok",
         "deadline": _iso(deadline_ts),

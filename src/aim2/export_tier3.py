@@ -15,7 +15,14 @@ packed as little-endian int16 seconds (2 bytes a sample):
     delay_samples(route_key, dow, band, n_source, n, delays)             seq > 1 rows, band of t_arr
     origin_samples(route_key, stop_id, dow, band, n_source, n, delays)   seq = 1 rows, band of t_dep
     network_pool(n_source, n, delays)                                    20 000 delays over all routes
+    headway_stats(route_key, stop_id, dow, band, ...)                    observed-headway statistics, last 28 days
+    headway_route(route_key, dow, band, ...)                             the same pooled over the route's stops
     meta(key, value)                                                     source, cap, seed, counts
+
+The two headway tables are written by aim2/export_headways.py (called at the end of this
+run; --headway-days sets the window): what rtdata.headway_stats computes from arrivals.db
+for get_headway_regularity and the missed-transfer wait of assess_journey_feasibility,
+precomputed per stratum so the zone can answer without the archive.
 
 The same filters as the readers are applied first (delay within -1800..3600 s, t_dep
 present at origins), so a stratum with fewer rows than the cap is copied whole and a
@@ -46,6 +53,7 @@ SRC = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(SRC))
 
 import rtdata                                                      # noqa: E402
+from aim2 import export_headways                                   # noqa: E402
 
 DEFAULT_OUT = SRC.parent / "bundles" / "delay_samples.db"
 PER_STRATUM = 3000
@@ -82,7 +90,7 @@ def _thin(vals, cap: int, rng):
 
 
 def export(src_db: Path, out: Path, per_stratum: int = PER_STRATUM, seed: int = 0,
-           verbose: bool = True) -> dict:
+           verbose: bool = True, headway_days: int = export_headways.DEFAULT_DAYS) -> dict:
     import numpy as np
     if not src_db.is_file():
         raise SystemExit(f"no archive at {src_db}")
@@ -161,6 +169,8 @@ def export(src_db: Path, out: Path, per_stratum: int = PER_STRATUM, seed: int = 
         w = np.concatenate(pool_w); w /= w.sum()
         pool = rng.choice(allv, min(NETWORK_POOL_N, len(allv)), replace=False, p=w)
         ox.execute("INSERT INTO network_pool VALUES (?,?,?)", (counts["arrival_rows_in"], int(len(pool)), _pack(pool)))
+    # ---- observed headways: what headway_stats() reads, per stratum (aim2/export_headways.py)
+    hw = export_headways.write_tables(cx, ox, days=headway_days, verbose=verbose)
     src_meta = {"source": str(src_db),
                 "source_mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(src_db.stat().st_mtime))}
     cx.close()
@@ -168,7 +178,7 @@ def export(src_db: Path, out: Path, per_stratum: int = PER_STRATUM, seed: int = 
             "dtype": DTYPE, "delay_window_s": f"{DELAY_LO}..{DELAY_HI}",
             "strata": "delay_samples: route_key x day type x band(t_arr), seq > 1; "
                       "origin_samples: route_key x stop_id x day type x band(t_dep), seq = 1",
-            **src_meta, **counts}
+            **src_meta, **counts, **hw}
     ox.executemany("INSERT INTO meta VALUES (?, ?)", ((k, str(v)) for k, v in meta.items()))
     ox.commit()
     ox.execute("VACUUM")
@@ -182,6 +192,8 @@ def export(src_db: Path, out: Path, per_stratum: int = PER_STRATUM, seed: int = 
               f"({counts['arrival_strata']:,} strata, {counts['arrival_strata_capped']:,} capped at {per_stratum})")
         print(f"  origin samples  {counts['origin_rows_in']:,} -> {counts['origin_rows_out']:,} "
               f"({counts['origin_strata']:,} strata, {counts['origin_strata_capped']:,} capped)")
+        print(f"  headways        {hw['headway_stop_strata']:,} stop strata, {hw['headway_route_strata']:,} route strata "
+              f"over the last {hw['headway_days']} days (since {hw['headway_since']})")
     return meta
 
 
@@ -191,13 +203,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(DEFAULT_OUT), help=f"output file (default {DEFAULT_OUT}, git-ignored)")
     ap.add_argument("--per-stratum", type=int, default=PER_STRATUM, help=f"samples kept per stratum (default {PER_STRATUM})")
     ap.add_argument("--seed", type=int, default=0, help="seed of the random sample (default 0)")
+    ap.add_argument("--headway-days", type=int, default=export_headways.DEFAULT_DAYS,
+                    help=f"service days behind the headway tables (default {export_headways.DEFAULT_DAYS})")
     ap.add_argument("--force", action="store_true", help="replace an existing output file")
     args = ap.parse_args(argv)
     out = Path(args.out)
     if out.exists() and not args.force:
         raise SystemExit(f"{out} exists; pass --force to replace it")
     out.parent.mkdir(parents=True, exist_ok=True)
-    export(Path(args.src), out, per_stratum=args.per_stratum, seed=args.seed)
+    export(Path(args.src), out, per_stratum=args.per_stratum, seed=args.seed, headway_days=args.headway_days)
     return 0
 
 

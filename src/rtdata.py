@@ -110,8 +110,10 @@ def _aim2_dir() -> Path:
 
 AIM2_DIR = _aim2_dir()
 # Tier 3 of the data bundle: arrivals.db thinned to at most a few thousand delays per
-# stratum, packed as int16 seconds (aim2/export_tier3.py). Read by delay_samples() and
-# origin_departure_stats() only when the archive is absent.
+# stratum, packed as int16 seconds (aim2/export_tier3.py), plus the precomputed
+# observed-headway statistics (aim2/export_headways.py). Read by delay_samples(),
+# origin_departure_stats(), headway_stats() and route_headway() only when the archive
+# is absent.
 DELAY_EXPORT_DB = TIER1_DIR / "delay_samples.db"
 
 
@@ -826,6 +828,15 @@ def delay_samples(route_short: str, dow: str, band: str):
 
 
 _origin_cache: dict = {}
+
+
+def forget_delay_samples() -> None:
+    """Drop the per-process delay and origin sample caches, so the next call reads the
+    file in place again (bundle_refresh.py calls this after swapping a new tier-3 export in)."""
+    _delay_cache.clear()
+    _origin_cache.clear()
+
+
 ORIGIN_ON_TIME = (-60, 300)   # Translink's on-time window: <=1 min early, <=5 min late
 
 
@@ -910,6 +921,73 @@ BUNCH_FACTOR = 0.5     # Pi et al.: a gap under half the scheduled headway = bun
 GAP_MIN_S, GAP_MAX_S = 60, 7200   # gaps outside this range are data artefacts
 
 
+HEADWAY_COLS = ("days", "n_gaps", "n_sched", "sched_med", "obs_med", "obs_mean", "obs_p10", "obs_p90",
+                "cov", "bunched", "threshold")
+
+
+def _export_headway_row(table: str, where: str, args: tuple) -> dict | None:
+    """One row of the export's headway_stats / headway_route table (aim2/export_headways.py)
+    as a dict keyed by HEADWAY_COLS; None when the export, the table or the row is absent."""
+    if not DELAY_EXPORT_DB.exists():
+        return None
+    try:
+        cx = sqlite3.connect(f"file:{DELAY_EXPORT_DB}?mode=ro", uri=True, timeout=10)
+        try:
+            row = cx.execute(f"SELECT {', '.join(HEADWAY_COLS)} FROM {table} WHERE {where}", args).fetchone()
+        finally:
+            cx.close()
+    except sqlite3.Error:                # an older export without the headway tables
+        return None
+    return dict(zip(HEADWAY_COLS, row)) if row else None
+
+
+def _headway_dict(r: dict, dow: str, band: str, stratum: str) -> dict:
+    """headway_stats()'s return shape from an export row, plus the export-only extras."""
+    return {
+        "day_type": dow,
+        "band": band,
+        "days_covered": int(r["days"]),
+        "n_gaps": int(r["n_gaps"]),
+        "scheduled_headway_s": int(r["sched_med"]),
+        "observed_headway_s": int(r["obs_med"]),
+        "headway_cov": r["cov"],
+        "bunched_share": r["bunched"],
+        "bunching_threshold_s": int(r["threshold"]),
+        "stratum": stratum,
+        "observed_p10_s": int(r["obs_p10"]),
+        "observed_p90_s": int(r["obs_p90"]),
+    }
+
+
+def export_headway_window() -> int | None:
+    """Days of archive behind the export's headway tables (meta headway_days), or None."""
+    if not DELAY_EXPORT_DB.exists():
+        return None
+    try:
+        cx = sqlite3.connect(f"file:{DELAY_EXPORT_DB}?mode=ro", uri=True, timeout=10)
+        try:
+            row = cx.execute("SELECT value FROM meta WHERE key = 'headway_days'").fetchone()
+        finally:
+            cx.close()
+    except sqlite3.Error:
+        return None
+    return int(row[0]) if row else None
+
+
+def route_headway(route_short: str, dow: str, band: str) -> dict | None:
+    """The route's headway pooled over every stop the export covers in this stratum
+    (headway_route table): what a missed transfer costs at a stop the per-stop table has no
+    row for. Export only: with the archive present this returns None and the callers keep
+    their archive behaviour (900 s when the stop is unobserved)."""
+    if ARRIVALS_DB.exists():
+        return None
+    rk = route_short.strip().upper()
+    r = _export_headway_row("headway_route", "route_key = ? AND dow = ? AND band = ?", (rk, dow, band))
+    if r is None:
+        return None
+    return _headway_dict(r, dow, band, f"{rk}/{dow}/{band}:export")
+
+
 def headway_stats(route_short: str, stop_id: str,
                   dow: str | None = None, band: str | None = None) -> dict | None:
     """Observed vs scheduled headways for a route at a stop, from the
@@ -919,17 +997,24 @@ def headway_stats(route_short: str, stop_id: str,
     across the archive. Scheduled gaps come from the same trips' timetable
     times, so both series describe services that actually ran. Returns None
     when the arrivals table is missing or the stop/route pair is unobserved.
+
+    Without the archive the same statistics come precomputed from the tier-3
+    export (headway_stats table of delay_samples.db, the last few weeks of the
+    archive, aim2/export_headways.py) and the stratum tag ends in ":export";
+    the export rows also carry observed_p10_s / observed_p90_s.
     """
-    if not ARRIVALS_DB.exists():
-        return None
     if dow is None or band is None:
         dow, band = band_for(time.time())
+    rk, sid = route_short.strip().upper(), str(stop_id).strip()
+    if not ARRIVALS_DB.exists():
+        r = _export_headway_row("headway_stats",
+                                "route_key = ? AND stop_id = ? AND dow = ? AND band = ?", (rk, sid, dow, band))
+        return None if r is None else _headway_dict(r, dow, band, f"{rk}@{sid}/{dow}/{band}:export")
     try:
         cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
         rows = cx.execute("""
             SELECT service_date, t_arr, sched_arr FROM observed
-            WHERE route_key = ? AND stop_id = ?""",
-            (route_short.strip().upper(), str(stop_id).strip())).fetchall()
+            WHERE route_key = ? AND stop_id = ?""", (rk, sid)).fetchall()
         cx.close()
     except sqlite3.Error:
         return None
@@ -965,6 +1050,7 @@ def headway_stats(route_short: str, stop_id: str,
         "headway_cov": round(var ** 0.5 / mean, 2) if mean else None,
         "bunched_share": round(sum(1 for g in obs_gaps if g < threshold) / len(obs_gaps), 3),
         "bunching_threshold_s": int(threshold),
+        "stratum": f"{rk}@{sid}/{dow}/{band}",
     }
 
 
