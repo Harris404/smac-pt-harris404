@@ -49,8 +49,28 @@ COLLECTOR_DB = Path(os.environ.get(
 ))
 # Stats live NEXT TO the archive, not in the repo: they are derived from it,
 # machine-local, and in Docker both arrive through the same read-only mount.
-STATS_DB = Path(os.environ.get("SMAC_STATS_DB", COLLECTOR_DB.parent / "rt_stats.db"))
+# A machine without the archive (the zone) can hold a copy under src/.cache/tier1/,
+# put there by fetch_tier1.py; that copy answers only when the one beside the
+# archive is absent, so the laptop and Docker keep reading beside the archive.
+TIER1_DIR = Path(__file__).resolve().parent / ".cache" / "tier1"
+
+
+def _stats_db_path() -> Path:
+    override = os.environ.get("SMAC_STATS_DB")
+    if override:
+        return Path(override)
+    beside = COLLECTOR_DB.parent / "rt_stats.db"
+    if not beside.exists() and (TIER1_DIR / "rt_stats.db").exists():
+        return TIER1_DIR / "rt_stats.db"
+    return beside
+
+
+STATS_DB = _stats_db_path()
 ARRIVALS_DB = COLLECTOR_DB.parent / "arrivals.db"   # written by reconstruct.py
+# Tier 3 of the data bundle: arrivals.db thinned to at most a few thousand delays per
+# stratum, packed as int16 seconds (aim2/export_tier3.py). Read by delay_samples() and
+# origin_departure_stats() only when the archive is absent.
+DELAY_EXPORT_DB = TIER1_DIR / "delay_samples.db"
 
 
 def _gtfs_index_path() -> Path:
@@ -620,6 +640,24 @@ def _bands_vector(t_arr):
     return dow, band
 
 
+def _delay_source():
+    """(path, stratum suffix) of what the two delay readers below draw from: the archive
+    when it is present (suffix ''), else the tier-3 export fetched into src/.cache/tier1/
+    (suffix ':export', so every stratum tag says where its rows came from), else None.
+    The archive always wins, so the laptop and Docker are unchanged."""
+    if ARRIVALS_DB.exists():
+        return ARRIVALS_DB, ""
+    if DELAY_EXPORT_DB.exists():
+        return DELAY_EXPORT_DB, ":export"
+    return None
+
+
+def unpack_delays(blob: bytes):
+    """A packed stratum of the export (little-endian int16 seconds) as float64 seconds."""
+    import numpy as np
+    return np.frombuffer(blob, dtype="<i2").astype(np.float64)
+
+
 def _route_delay_rows(rk: str, cx):
     """(t_arr, delay) arrays for a route's non-origin observations, cached per route.
 
@@ -645,6 +683,49 @@ def _route_delay_rows(rk: str, cx):
     return hit
 
 
+def _archive_delay_samples(rk: str, dow: str, band: str, cx):
+    """delay_samples() against arrivals.db: (samples, tag) with the same three-tier fallback."""
+    import numpy as np
+    global _network_pool
+    t_arr, delays = _route_delay_rows(rk, cx)
+    if len(delays):
+        dows, bands = _bands_vector(t_arr)
+        banded = delays[(dows == dow) & (bands == band)]
+    else:
+        banded = delays
+    if len(banded) >= 30:
+        return banded, f"{rk}/{dow}/{band}"
+    if len(delays) >= 30:
+        return delays, rk
+    with _delay_lock:
+        if _network_pool is None:
+            _network_pool = np.asarray([d for d, in cx.execute("""
+                SELECT t_arr - sched_arr FROM observed
+                WHERE seq > 1 AND t_arr - sched_arr BETWEEN -1800 AND 3600
+                ORDER BY RANDOM() LIMIT 20000""")], dtype=np.float64)
+    return _network_pool, "network"
+
+
+def _export_delay_samples(rk: str, dow: str, band: str, cx):
+    """delay_samples() against the tier-3 export: the strata are pre-banded and packed, the
+    fallback order (route x day type x band -> route -> network pool) is the same."""
+    import numpy as np
+    global _network_pool
+    rows = cx.execute("SELECT dow, band, delays FROM delay_samples WHERE route_key = ?", (rk,)).fetchall()
+    banded = [unpack_delays(b) for d, bd, b in rows if d == dow and bd == band]
+    banded = banded[0] if banded else np.zeros(0)
+    if len(banded) >= 30:
+        return banded, f"{rk}/{dow}/{band}"
+    whole = np.concatenate([unpack_delays(b) for _, _, b in rows]) if rows else np.zeros(0)
+    if len(whole) >= 30:
+        return whole, rk
+    with _delay_lock:
+        if _network_pool is None:
+            row = cx.execute("SELECT delays FROM network_pool LIMIT 1").fetchone()
+            _network_pool = unpack_delays(row[0]) if row else np.zeros(0)
+    return _network_pool, "network"
+
+
 def delay_samples(route_short: str, dow: str, band: str):
     """Empirical schedule-deviation samples (observed arrival - scheduled) for
     a route in a time band, from the geofence-reconstructed events.
@@ -654,39 +735,29 @@ def delay_samples(route_short: str, dow: str, band: str):
     on a thinly observed route still simulates against real network behaviour
     rather than an invented distribution. Origin stops (seq 1) are excluded -
     departure behaviour there is a different process.
+
+    Without the archive the samples come from the tier-3 export (delay_samples.db,
+    at most a few thousand per stratum) and the tag ends in ":export".
     """
     import numpy as np
-    global _network_pool
     rk = route_short.strip().upper()
     key = (rk, dow, band)
     with _delay_lock:
         if key in _delay_cache:
             return _delay_cache[key]
-    if not ARRIVALS_DB.exists():
+    source = _delay_source()
+    if source is None:
         return None, "none"
+    db, suffix = source
     try:
-        cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
-        t_arr, delays = _route_delay_rows(rk, cx)
-        if len(delays):
-            dows, bands = _bands_vector(t_arr)
-            banded = delays[(dows == dow) & (bands == band)]
-        else:
-            banded = delays
-        if len(banded) >= 30:
-            out, tag = banded, f"{rk}/{dow}/{band}"
-        elif len(delays) >= 30:
-            out, tag = delays, rk
-        else:
-            with _delay_lock:
-                if _network_pool is None:
-                    _network_pool = np.asarray([d for d, in cx.execute("""
-                        SELECT t_arr - sched_arr FROM observed
-                        WHERE seq > 1 AND t_arr - sched_arr BETWEEN -1800 AND 3600
-                        ORDER BY RANDOM() LIMIT 20000""")], dtype=np.float64)
-            out, tag = _network_pool, "network"
-        cx.close()
+        cx = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        try:
+            out, tag = (_archive_delay_samples if not suffix else _export_delay_samples)(rk, dow, band, cx)
+        finally:
+            cx.close()
     except sqlite3.Error:
         return None, "none"
+    tag += suffix
     arr = np.asarray(out, dtype=np.float64)
     if len(arr) > DELAY_CAP:
         arr = np.random.default_rng(0).choice(arr, DELAY_CAP, replace=False)
@@ -699,6 +770,35 @@ _origin_cache: dict = {}
 ORIGIN_ON_TIME = (-60, 300)   # Translink's on-time window: <=1 min early, <=5 min late
 
 
+def _origin_tiers_archive(rk: str, sid: str, dow: str, band: str, cx) -> list:
+    rows = cx.execute("""
+        SELECT stop_id, t_dep, t_dep - sched_dep FROM observed
+        WHERE route_key = ? AND seq = 1 AND t_dep IS NOT NULL
+          AND t_dep - sched_dep BETWEEN -1800 AND 3600""", (rk,)).fetchall()
+    return [
+        ([d for st, td, d in rows if st == sid and band_for(td) == (dow, band)],
+         f"origin:{rk}@{sid}/{dow}/{band}"),
+        ([d for st, td, d in rows if band_for(td) == (dow, band)], f"origin:{rk}/{dow}/{band}"),
+        ([d for _, _, d in rows], f"origin:{rk}"),
+    ]
+
+
+def _origin_tiers_export(rk: str, sid: str, dow: str, band: str, cx) -> list:
+    import numpy as np
+    rows = cx.execute("SELECT stop_id, dow, band, delays FROM origin_samples WHERE route_key = ?",
+                      (rk,)).fetchall()
+
+    def pool(pred):
+        parts = [unpack_delays(b) for st, d, bd, b in rows if pred(st, d, bd)]
+        return np.concatenate(parts) if parts else np.zeros(0)
+
+    return [
+        (pool(lambda st, d, bd: st == sid and (d, bd) == (dow, band)), f"origin:{rk}@{sid}/{dow}/{band}"),
+        (pool(lambda st, d, bd: (d, bd) == (dow, band)), f"origin:{rk}/{dow}/{band}"),
+        (pool(lambda st, d, bd: True), f"origin:{rk}"),
+    ]
+
+
 def origin_departure_stats(route_short: str, stop_id: str = "",
                            dow: str | None = None, band: str | None = None):
     """What actually happens at a route's first stop: observed departure
@@ -706,7 +806,8 @@ def origin_departure_stats(route_short: str, stop_id: str = "",
     prediction at an origin is the timetable restated (47% equal the schedule
     to the second), so this - not the mid-route residual distribution - is
     the honest error model there. Falls back stop -> route/band -> route.
-    Returns (samples ndarray, stats dict) or (None, None)."""
+    Returns (samples ndarray, stats dict) or (None, None). Without the archive
+    the samples come from the tier-3 export and the stratum ends in ":export"."""
     import numpy as np
     rk, sid = route_short.strip().upper(), str(stop_id).strip()
     if dow is None or band is None:
@@ -715,29 +816,24 @@ def origin_departure_stats(route_short: str, stop_id: str = "",
     with _delay_lock:
         if key in _origin_cache:
             return _origin_cache[key]
-    if not ARRIVALS_DB.exists():
+    source = _delay_source()
+    if source is None:
         return None, None
+    db, suffix = source
     try:
-        cx = sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10)
-        rows = cx.execute("""
-            SELECT stop_id, t_dep, t_dep - sched_dep FROM observed
-            WHERE route_key = ? AND seq = 1 AND t_dep IS NOT NULL
-              AND t_dep - sched_dep BETWEEN -1800 AND 3600""", (rk,)).fetchall()
-        cx.close()
+        cx = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10)
+        try:
+            tiers = (_origin_tiers_archive if not suffix else _origin_tiers_export)(rk, sid, dow, band, cx)
+        finally:
+            cx.close()
     except sqlite3.Error:
         return None, None
-    tiers = [
-        ([d for st, td, d in rows if st == sid and band_for(td) == (dow, band)],
-         f"origin:{rk}@{sid}/{dow}/{band}"),
-        ([d for st, td, d in rows if band_for(td) == (dow, band)], f"origin:{rk}/{dow}/{band}"),
-        ([d for _, _, d in rows], f"origin:{rk}"),
-    ]
     out = (None, None)
     lo, hi = ORIGIN_ON_TIME
     for vals, tag in tiers:
         if len(vals) >= 30:
             arr = np.asarray(vals, dtype=np.float64)
-            out = (arr, {"stratum": tag, "n": int(len(arr)),
+            out = (arr, {"stratum": tag + suffix, "n": int(len(arr)),
                          "on_time_share": round(float(((arr >= lo) & (arr <= hi)).mean()), 3),
                          "early_share": round(float((arr < lo).mean()), 3),
                          "late_share": round(float((arr > hi).mean()), 3),

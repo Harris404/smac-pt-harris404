@@ -24,3 +24,7 @@ handshake_8*.json
 # data mounted into the container when the archive is not on this machine (compose.yml defaults)
 data-collector/
 data-aim2/
+.venv-console/
+
+# tier-1 data bundles (src/aim2/bundle_tier1.py): release assets, never commits
+bundles/

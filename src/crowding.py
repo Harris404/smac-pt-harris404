@@ -39,7 +39,21 @@ import numpy as np
 
 import rtdata
 
-AIM2 = Path(os.environ.get("SMAC_AIM2_DIR", Path(rtdata.COLLECTOR_DB).resolve().parent.parent / "aim2"))
+
+
+def _aim2_dir() -> Path:
+    """SMAC_AIM2_DIR, else data/aim2 beside the archive, else the tier-1 copy that
+    fetch_tier1.py unpacks into src/.cache/tier1/aim2 on a machine without the archive."""
+    override = os.environ.get("SMAC_AIM2_DIR")
+    if override:
+        return Path(override)
+    beside = Path(rtdata.COLLECTOR_DB).resolve().parent.parent / "aim2"
+    if not beside.is_dir() and (rtdata.TIER1_DIR / "aim2").is_dir():
+        return rtdata.TIER1_DIR / "aim2"
+    return beside
+
+
+AIM2 = _aim2_dir()
 TABLE = AIM2 / "crowding_table.npz"
 CONFIG = AIM2 / "results" / "occupancy-v1" / "crowding.json"
 TZ_S = 10 * 3600

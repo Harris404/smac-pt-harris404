@@ -271,9 +271,21 @@ def _revision_words(stab) -> str:
             "so do not cut it fine.")
 
 
+def _ghost_words(entry: dict, basis: str, many: str = "buses") -> str:
+    """The no-show risk of an untracked prediction, in words a weak reader cannot invert."""
+    g = entry.get("ghost_risk") or {}
+    share = g.get("share")
+    if basis == "vehicle_tracked" or share is None or share < 0.15:
+        return ""
+    tenths = max(1, min(9, round(share * 10)))
+    return (f"{many} in this situation fail to turn up about {tenths} times in 10 here, so treat the "
+            "time as unconfirmed")
+
+
 def _arrival_words(entry: dict, basis: str, one: str = "bus") -> str:
     """One plain line per bus: when to expect it, the safe time, and what the time rests on."""
     best = entry.get("p50") or entry["predicted_arrival"]
+    many = _PLURAL.get(one, one + "s")
     s = f"expect it at about {_hm(best)}"
     if entry.get("p90"):
         s += f", and no later than {_hm(entry['p90'])} nine times out of ten"
@@ -282,6 +294,9 @@ def _arrival_words(entry: dict, basis: str, one: str = "bus") -> str:
     b = _basis_sentence(basis, one)
     if b:
         s += "; " + b[0].lower() + b[1:-1]
+    gw = _ghost_words(entry, basis, many)
+    if gw:
+        s += "; " + gw
     level = (entry.get("crowding") or {}).get("level")
     if level == "may_have_to_stand":
         s += "; you may have to stand at this time of day"
@@ -298,13 +313,24 @@ def _arrival_headline(route_key: str, stop_name: str, upcoming: list[dict], stab
     nxt = upcoming[0]
     one, many = _vehicle(route_key)
     best = nxt.get("p50") or nxt["predicted_arrival"]
-    s = f"The next {_named(route_key)} at {stop_name} should arrive at about {_hm(best)}"
-    if nxt.get("p90"):
-        s += f". Allow until {_hm(nxt['p90'])} to be safe: nine {many} in ten arrive by then"
-    s += "."
-    b = _basis_sentence(nxt.get("prediction_basis"), one)
-    if b:
-        s += " " + b
+    basis = nxt.get("prediction_basis")
+    gw = _ghost_words(nxt, basis, many)
+    if gw:
+        # an untracked trip: the warning comes first, the time second, so that it cannot be read as a confirmed arrival
+        b = _basis_sentence(basis, one)
+        s = (f"Warning for the next {_named(route_key)} at {stop_name}: {b[0].lower() + b[1:-1]}, and "
+             f"{gw}. If it does run, expect it at about {_hm(best)}")
+        if nxt.get("p90"):
+            s += f" and no later than {_hm(nxt['p90'])} nine times out of ten"
+        s += "."
+    else:
+        s = f"The next {_named(route_key)} at {stop_name} should arrive at about {_hm(best)}"
+        if nxt.get("p90"):
+            s += f". Allow until {_hm(nxt['p90'])} to be safe: nine {many} in ten arrive by then"
+        s += "."
+        b = _basis_sentence(basis, one)
+        if b:
+            s += " " + b
     if len(upcoming) > 1:
         def when(u):
             t = _hm(u.get("p50") or u["predicted_arrival"])
