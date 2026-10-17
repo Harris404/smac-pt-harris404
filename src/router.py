@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
+import os
 import re
 import sqlite3
 import threading
@@ -69,9 +70,9 @@ def service_context(when_ts: float) -> tuple[str, int]:
 class Timetable:
     """One service day, arranged the way RAPTOR wants it."""
 
-    def __init__(self, service_date: str):
+    def __init__(self, service_date: str, db: Path | None = None):
         self.service_date = service_date
-        gx = sqlite3.connect(f"file:{GTFS_DB}?mode=ro", uri=True)
+        gx = sqlite3.connect(f"file:{db or GTFS_DB}?mode=ro", uri=True)
 
         # Which services run on this date: calendar bitmap plus exceptions.
         y, m, d = int(service_date[:4]), int(service_date[4:6]), int(service_date[6:])
@@ -224,7 +225,8 @@ _tt_cache: dict[str, tuple[float, Timetable]] = {}   # date -> (index mtime, tt)
 
 def timetable(service_date: str) -> Timetable:
     """Per-day timetable, rebuilt when gtfs_index.db changes on disk (the
-    index is refreshed out-of-process whenever Translink republishes GTFS)."""
+    index is refreshed out-of-process whenever Translink republishes GTFS,
+    or in-process by reload_index)."""
     mtime = GTFS_DB.stat().st_mtime if GTFS_DB.exists() else 0.0
     with _tt_lock:
         hit = _tt_cache.get(service_date)
@@ -234,6 +236,36 @@ def timetable(service_date: str) -> Timetable:
                 _tt_cache.pop(next(iter(_tt_cache)))
             _tt_cache[service_date] = (mtime, Timetable(service_date))
         return _tt_cache[service_date][1]
+
+
+def index_built_at(db: Path | None = None) -> int:
+    """Epoch seconds the index at `db` (default GTFS_DB) was built; 0 when absent."""
+    path = db or GTFS_DB
+    if not path.exists():
+        return 0
+    gx = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    try:
+        row = gx.execute("SELECT value FROM meta WHERE key='built_at'").fetchone()
+    finally:
+        gx.close()
+    return int(row[0]) if row else 0
+
+
+def reload_index(new_db: Path) -> None:
+    """Swap a freshly built index (a sibling file of GTFS_DB) in under the
+    cache lock. The days currently in memory are rebuilt from `new_db` first,
+    outside the lock, so the swap itself is a rename plus a dict update: calls
+    already holding a Timetable finish on the old tables, calls that arrive
+    after the swap see the new ones and never wait for a per-day build."""
+    with _tt_lock:
+        dates = list(_tt_cache)
+    fresh = {d: Timetable(d, db=new_db) for d in dates}
+    with _tt_lock:
+        os.replace(new_db, GTFS_DB)
+        mtime = GTFS_DB.stat().st_mtime
+        _tt_cache.clear()
+        for d, tt in fresh.items():
+            _tt_cache[d] = (mtime, tt)
 
 
 _NAME_SUFFIX = re.compile(

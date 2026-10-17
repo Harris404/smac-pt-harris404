@@ -417,10 +417,16 @@ def _fetch_trip_updates() -> list[dict]:
 # ------------------------------------------------------------- ghost risk
 
 def ghost_risk(route_short: str, when_ts: float, horizon_s: float, tracked: bool) -> dict | None:
-    """Share of archived predictions in this stratum that were never followed by
-    an observed arrival (ghost_study.py --build), falling back from
-    route x day type x band x horizon band x tracked to route x horizon x tracked,
-    route x tracked, then network x tracked. None when the tables are missing."""
+    """What became of archived predictions in this stratum (ghost_study.py --build),
+    falling back from route x day type x band x horizon band x tracked to
+    route x horizon x tracked, route x tracked, then network x tracked.
+      share             this exact stop never geofence-confirmed (the old definition,
+                        kept for compatibility; an upper bound that counts GPS gaps)
+      no_show_share     trip cancelled or its updates vanished before the predicted time
+      unconfirmed_share trip kept publishing, never a position, never an arrival
+      confirmed_share   a position or a later geofence arrival proves the bus ran
+    The three outcome shares are None when the table predates them (older rt_stats.db).
+    None when the tables are missing."""
     if not STATS_DB.exists():
         return None
     rk = route_short.strip().upper(); dow, band = band_for(when_ts); hb = _horizon_band(horizon_s); tr = 1 if tracked else 0
@@ -428,19 +434,30 @@ def ghost_risk(route_short: str, when_ts: float, horizon_s: float, tracked: bool
         cx = sqlite3.connect(f"file:{STATS_DB}?mode=ro", uri=True, timeout=10)
         if not cx.execute("SELECT name FROM sqlite_master WHERE name='ghost'").fetchone():
             cx.close(); return None
+        outcomes = {r[1] for r in cx.execute("PRAGMA table_info(ghost)")} >= {"confirmed", "cancelled", "vanished", "unconfirmed"}
         route_row = cx.execute("SELECT n, share, verifiable FROM ghost_routes WHERE rk = ?", (rk,)).fetchone()
         if route_row and not route_row[2]:
             cx.close()
-            return {"share": None, "n": int(route_row[0]), "tracked": tracked, "stratum": None,
+            return {"share": None, "no_show_share": None, "unconfirmed_share": None, "confirmed_share": None,
+                    "n": int(route_row[0]), "tracked": tracked, "stratum": None,
                     "note": f"route {rk} is not verifiable: {route_row[1]:.0%} of its predictions never map onto "
                             "an observed arrival in the archive (reconstruction blind spot), so no ghost rate is quoted"}
+        cols = "n, ghosts" + (", confirmed, cancelled, vanished, unconfirmed" if outcomes else "")
         for level, key in ((3, (rk, dow, band, hb)), (2, (rk, "", "", hb)), (1, (rk, "", "", "")), (0, ("", "", "", ""))):
-            row = cx.execute("SELECT n, ghosts FROM ghost WHERE level=? AND rk=? AND dow=? AND band=? AND hband=? AND tracked=?",
+            row = cx.execute(f"SELECT {cols} FROM ghost WHERE level=? AND rk=? AND dow=? AND band=? AND hband=? AND tracked=?",
                              (level, *key, tr)).fetchone()
             if row and row[0] >= MIN_STRATUM_N:
                 cx.close()
                 name = {3: f"route:{dow}:{band}:{hb}", 2: f"route:{hb}", 1: "route", 0: "network"}[level] + (":tracked" if tr else ":untracked")
-                return {"share": round(row[1] / row[0], 4), "n": int(row[0]), "tracked": tracked, "stratum": name}
+                n = row[0]
+                out = {"share": round(row[1] / n, 4), "no_show_share": None, "unconfirmed_share": None, "confirmed_share": None}
+                if outcomes:
+                    confirmed, cancelled, vanished, unconfirmed = row[2:6]
+                    out.update({"no_show_share": round((cancelled + vanished) / n, 4),
+                                "unconfirmed_share": round(unconfirmed / n, 4),
+                                "confirmed_share": round(confirmed / n, 4)})
+                out.update({"n": int(n), "tracked": tracked, "stratum": name})
+                return out
         cx.close()
     except sqlite3.Error:
         return None

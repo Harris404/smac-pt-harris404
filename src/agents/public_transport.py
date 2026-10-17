@@ -79,6 +79,57 @@ def _ensure_timetable_index() -> None:
 
 _ensure_timetable_index()
 
+
+# ---------------------------------------------------------- timetable index refresh
+# Translink republishes the GTFS package about weekly and the zone runs the agent as
+# one long-lived service with no cron, so the index built above would otherwise go
+# stale until the next deploy. A daemon thread checks the package's Last-Modified
+# once at start and then every SMAC_GTFS_REFRESH_S seconds (default a day, 0 turns
+# the thread off). When the package is newer than the index's built time it builds a
+# new index into a sibling file and router.reload_index swaps it in under the
+# timetable lock, so calls already running finish on the old tables and later calls
+# see the new ones. Any failure logs one line and keeps the index that is there.
+GTFS_REFRESH_S = int(os.environ.get("SMAC_GTFS_REFRESH_S", str(24 * 3600)))
+_gtfs_refresh: dict = {"checked_at": None}          # read by timetable_coverage.index_checked
+
+
+def _refresh_timetable_index_once() -> None:
+    import reconstruct
+    _gtfs_refresh["checked_at"] = time.time()
+    upstream = reconstruct.package_last_modified()
+    built = router.index_built_at()
+    stamp = lambda ts: datetime.fromtimestamp(int(ts), BRISBANE_TZ).strftime("%Y-%m-%d %H:%M")  # noqa: E731
+    if built and upstream <= built:
+        print(f"GTFS index current (package {stamp(upstream)}, index built {stamp(built)})", flush=True)
+        return
+    new_db = router.GTFS_DB.with_name(router.GTFS_DB.name + ".new")
+    try:
+        print(f"GTFS package {stamp(upstream)} is newer than the index"
+              f"{' built ' + stamp(built) if built else ' (none)'}: rebuilding", flush=True)
+        reconstruct.build_gtfs_index(download=True, out=new_db)
+        router.reload_index(new_db)
+        print(f"GTFS index swapped in (built {stamp(router.index_built_at())}); "
+              "timetables reloaded", flush=True)
+    finally:
+        new_db.unlink(missing_ok=True)                 # only still there after a failure
+        new_db.with_name(new_db.name + ".tmp").unlink(missing_ok=True)
+
+
+def _timetable_refresh_loop() -> None:
+    while True:
+        try:
+            _refresh_timetable_index_once()
+        except Exception as exc:                                     # noqa: BLE001 - keep serving
+            print(f"GTFS index refresh failed ({type(exc).__name__}: {exc}); "
+                  "keeping the current index", flush=True)
+        time.sleep(GTFS_REFRESH_S)
+
+
+if GTFS_REFRESH_S > 0:
+    import threading
+    threading.Thread(target=_timetable_refresh_loop, daemon=True, name="gtfs-refresh").start()
+# ------------------------------------------------------ end timetable index refresh
+
 # Routes the demo questions, the evaluation and the handshake examples touch: their delay
 # samples are read once in the background so a first feasibility question does not wait
 # 10-50 s for archive scans (one per route, cached for the life of the process).
@@ -272,14 +323,27 @@ def _revision_words(stab) -> str:
 
 
 def _ghost_words(entry: dict, basis: str, many: str = "buses") -> str:
-    """The no-show risk of an untracked prediction, in words a weak reader cannot invert."""
+    """The no-show risk of an untracked prediction, in words a weak reader cannot invert,
+    claiming only what the archive proves: trips that were cancelled or whose updates
+    vanished before the predicted time did not come; trips that kept publishing without
+    ever sending a position are unconfirmed, never "did not turn up". Nothing at a
+    trip's first stop: a bus that has not left yet is not a ghost."""
     g = entry.get("ghost_risk") or {}
-    share = g.get("share")
-    if basis == "vehicle_tracked" or share is None or share < 0.15:
+    if basis == "vehicle_tracked" or entry.get("origin_stop"):
         return ""
-    tenths = max(1, min(9, round(share * 10)))
-    return (f"{many} in this situation fail to turn up about {tenths} times in 10 here, so treat the "
-            "time as unconfirmed")
+    no_show, unconfirmed = g.get("no_show_share"), g.get("unconfirmed_share")
+    if no_show is None or unconfirmed is None:
+        return ""                                     # older rt_stats.db: the old share alone cannot say "did not come"
+    parts = []
+    if no_show >= 0.15:
+        x = max(1, min(9, round(no_show * 10)))
+        parts.append(f"about {x} in 10 of these {many} were cancelled or disappeared before arrival")
+    if unconfirmed >= 0.3:
+        y = max(1, min(9, round(unconfirmed * 10)))
+        parts.append(f"{'another ' if parts else ''}{y} in 10 could not be confirmed either way")
+    if not parts:
+        return ""
+    return ", and ".join(parts) + ", so treat the time as unconfirmed"
 
 
 def _arrival_words(entry: dict, basis: str, one: str = "bus") -> str:
@@ -290,7 +354,10 @@ def _arrival_words(entry: dict, basis: str, one: str = "bus") -> str:
     if entry.get("p90"):
         s += f", and no later than {_hm(entry['p90'])} nine times out of ten"
     if entry.get("origin_stop"):
-        s += " (this is the route's first stop, so the time is the timetable departure)"
+        if (entry.get("horizon_s") or 0) > 0:
+            s += " (this is the route's first stop and the bus has not departed yet, so the time is the timetable departure)"
+        else:
+            s += " (this is the route's first stop, so the time is the timetable departure)"
     b = _basis_sentence(basis, one)
     if b:
         s += "; " + b[0].lower() + b[1:-1]
@@ -457,11 +524,13 @@ def get_arrival_prediction(
     Each arrival also states its prediction_basis - "vehicle_tracked" (a vehicle
     reported a position within the last 150 s), "vehicle_assigned_not_reporting"
     or "schedule_only" (no vehicle published: the time is the timetable restated)
-    - and ghost_risk: the share of archived predictions in the same route /
-    time / horizon / tracked stratum that were never followed by an observed
-    arrival (share, n, stratum; note when the route cannot be verified). It is an
-    upper bound on true no-shows: a stop the geofence misses counts too, so even a
-    tracked bus five minutes out shows about 12% - read the untracked rates against it.
+    - and ghost_risk: what became of archived predictions in the same route /
+    time / horizon / tracked stratum (n, stratum; note when the route cannot be
+    verified): no_show_share, the trips cancelled or whose updates vanished before
+    the predicted time; unconfirmed_share, trips that kept publishing but never sent
+    a position or a confirmed arrival (the archive cannot say either way, and this is
+    most of an untracked bus's risk); confirmed_share; and share, the older upper
+    bound (this stop never geofence-confirmed, which counts GPS gaps as misses).
     Timetabled trips not yet published carry the untracked ghost_risk too.
     Every scheduled and live entry also carries crowding, how full a bus of this
     route usually is when it leaves this stop in this time band: typical_on_board
@@ -568,7 +637,9 @@ def get_arrival_prediction(
         "prediction_stability": stab,
         "timetable_coverage": {"live_trips": len(live_route), "known_to_timetable": known,
                                "stale": stale,
-                               "index_built": _iso(tt.built_at) if tt.built_at else None},
+                               "index_built": _iso(tt.built_at) if tt.built_at else None,
+                               "index_checked": (_iso(_gtfs_refresh["checked_at"])
+                                                 if _gtfs_refresh["checked_at"] else None)},
         "queried_at": _iso(now),
     }
     origin_ids = [s["stop_id"] for s in scheduled if s.get("is_origin")] + \

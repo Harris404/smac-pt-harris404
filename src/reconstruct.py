@@ -127,14 +127,19 @@ def _ingest(cx: sqlite3.Connection, zpath: Path, valid_until: str | None) -> tup
     return len(added), n_st + len(batch)
 
 
-def build_gtfs_index(download: bool = True) -> None:
+def build_gtfs_index(download: bool = True, out: Path | None = None) -> None:
     """Index the union of the kept GTFS packages (newest wins) for
     reconstruction and plan_journey. Translink republishes every few days and
     drops superseded service ids, so a single current package cannot
     reconstruct last week: 13-30% of trips on 27-30 Aug 2026 were only in the
     18 Aug package. stop_times.txt is 164 MB - this is the one-off startup
-    indexing the kit tells you to do instead of parsing it inside a tool call."""
+    indexing the kit tells you to do instead of parsing it inside a tool call.
+
+    `out` writes the finished index to another path instead of GTFS_DB (the
+    agent's in-process refresh builds beside the live index and swaps it in
+    itself, see router.reload_index); the packages folder is the same."""
     t0 = time.time()
+    target = Path(out) if out else GTFS_DB
     PKG_DIR.mkdir(parents=True, exist_ok=True)
     if download:
         print("downloading GTFS ...", flush=True)
@@ -160,7 +165,7 @@ def build_gtfs_index(download: bool = True) -> None:
     # Build beside the live index and swap it in atomically: the agent
     # container reads gtfs_index.db through a read-only bind mount and must
     # never see a half-written file.
-    tmp_db = GTFS_DB.with_name(GTFS_DB.name + ".tmp")
+    tmp_db = target.with_name(target.name + ".tmp")
     tmp_db.unlink(missing_ok=True)
     cx = sqlite3.connect(tmp_db)
     cx.executescript("""
@@ -192,9 +197,19 @@ def build_gtfs_index(download: bool = True) -> None:
     cx.commit()
     n, = cx.execute("SELECT COUNT(*) FROM stop_times").fetchone()
     cx.close()
-    os.replace(tmp_db, GTFS_DB)
-    print(f"indexed {n:,} stop_times rows from {len(used)} package(s) -> {GTFS_DB}  "
-          f"({time.time()-t0:.0f}s)")
+    os.replace(tmp_db, target)
+    print(f"indexed {n:,} stop_times rows from {len(used)} package(s) -> {target}  "
+          f"({time.time()-t0:.0f}s)", flush=True)
+
+
+def package_last_modified() -> float:
+    """Epoch seconds of Translink's current GTFS package (HTTP HEAD, Last-Modified).
+    Raises on network failure or a missing header; the caller decides what a failed
+    check means (refresh_gtfs_index keeps the index, the agent logs and retries later)."""
+    from email.utils import parsedate_to_datetime
+    head = httpx.head(GTFS_URL, timeout=30.0, follow_redirects=True)
+    head.raise_for_status()
+    return parsedate_to_datetime(head.headers["last-modified"]).timestamp()
 
 
 def refresh_gtfs_index() -> bool:

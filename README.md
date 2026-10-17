@@ -61,6 +61,15 @@ On the first start the agent downloads Translink's GTFS package (28 MB) and buil
 timetable index, which takes about ten seconds; the log says so. After that it serves
 from the live feed and the timetable.
 
+The index then keeps itself current without a restart. A background thread compares the
+package's `Last-Modified` header with the index's built time once at start and then every
+`SMAC_GTFS_REFRESH_S` seconds (default 86400, one day; `0` turns the refresh off). When
+Translink has republished, it builds the new index beside the old one and swaps it in: calls
+already running finish on the old timetable, later calls see the new one, and nothing stops
+serving. A failed check or build (no network, no disk) is one log line and the old index
+stays. `get_arrival_prediction` reports `timetable_coverage.index_built` (the index in use)
+and `index_checked` (the last check), so a stale index is visible from outside.
+
 To run without Docker:
 
 ```bash
@@ -149,7 +158,7 @@ into `src/.cache/` on the first start, and passes the handshake.
 
 | capability | on the zone | needs the archive or model files |
 |---|---|---|
-| timetable: stop and route resolution, `plan_journey` (RAPTOR) | yes, from Translink's GTFS package, downloaded on first start | |
+| timetable: stop and route resolution, `plan_journey` (RAPTOR) | yes, from Translink's GTFS package, downloaded on first start and refreshed in-process when Translink republishes (daily check) | |
 | live feed: operator predictions, vehicle reporting, live headway gaps | yes | |
 | `check_service_alerts` | yes | |
 | `assess_journey_feasibility` | yes, with the tier-3 bundle below: every leg draws from real observed delays, thinned to at most 3 000 per route x day type x band (`delay_strata_used` ends in `:export`); without it, legs the feed cannot see are simulated on time and `delay_strata_used` says `none` | the scheduled headway charged for a missed transfer (900 s assumed on the zone, read from the archive on the laptop) |
