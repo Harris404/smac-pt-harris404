@@ -47,7 +47,7 @@ def _aim2_dir() -> Path:
     override = os.environ.get("SMAC_AIM2_DIR")
     if override:
         return Path(override)
-    beside = Path(rtdata.COLLECTOR_DB).resolve().parent.parent / "aim2"
+    beside = Path(rtdata.ARCHIVE_DIR).resolve().parent / "aim2"   # not COLLECTOR_DB: that may be the recorder's file
     if not beside.is_dir() and (rtdata.TIER1_DIR / "aim2").is_dir():
         return rtdata.TIER1_DIR / "aim2"
     return beside

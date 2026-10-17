@@ -26,7 +26,9 @@ Three things live here, matching the three time scales of the design:
 
 The collector database is NOT part of this repository. Point SMAC_RT_DB at it
 (defaults to the author's local path). It is opened read-only; the collector
-keeps writing to it in WAL mode, which tolerates concurrent readers.
+keeps writing to it in WAL mode, which tolerates concurrent readers. A machine
+without it (the zone) records the feeds itself into src/.cache/tier2/seq_rt.db
+(recorder.py, same schema, last six hours) and COLLECTOR_DB points there.
 """
 
 from __future__ import annotations
@@ -43,30 +45,70 @@ RT_FEED_URL = "https://gtfsrt.api.translink.com.au/api/realtime/SEQ/TripUpdates"
 RT_LICENCE = "Translink SEQ GTFS-Realtime (TripUpdates) via data.qld.gov.au, CC BY 4.0"
 ARCHIVE_NOTE = "Author-collected SEQ GTFS-RT revision archive, 18 Aug 2026 onward (source feed CC BY 4.0)"
 
-COLLECTOR_DB = Path(os.environ.get(
+# The revision archive the collector writes (SMAC_RT_DB, default the author's path). The
+# folder it sits in is where the derived files live too (rt_stats.db, arrivals.db, the
+# timetable index, ../aim2), whether or not the archive itself is present.
+ARCHIVE_DB = Path(os.environ.get(
     "SMAC_RT_DB",
     Path.home() / "Desktop/REIT7820/data/collector/seq_rt.db",
 ))
+ARCHIVE_DIR = ARCHIVE_DB.parent
+# src/.cache: the one folder a fresh clone, the Docker image and the zone can all write.
+# SMAC_CACHE_DIR moves it (tests use a scratch folder so the real one stays untouched).
+CACHE_DIR = Path(os.environ.get("SMAC_CACHE_DIR") or Path(__file__).resolve().parent / ".cache")
 # Stats live NEXT TO the archive, not in the repo: they are derived from it,
 # machine-local, and in Docker both arrive through the same read-only mount.
 # A machine without the archive (the zone) can hold a copy under src/.cache/tier1/,
 # put there by fetch_tier1.py; that copy answers only when the one beside the
 # archive is absent, so the laptop and Docker keep reading beside the archive.
-TIER1_DIR = Path(__file__).resolve().parent / ".cache" / "tier1"
+TIER1_DIR = CACHE_DIR / "tier1"
+# Where the agent's own feed recorder (recorder.py) writes when there is no archive:
+# the collector's schema, the last SMAC_RECORDER_KEEP_S seconds of the feeds.
+RECORDER_DB = CACHE_DIR / "tier2" / "seq_rt.db"
+RECORDER_ENABLED = os.environ.get("SMAC_RECORDER", "1") != "0"
+
+
+def _collector_db_path() -> Path:
+    """The revision database every live-state reader opens: the archive when it is there;
+    otherwise the recorder's file, when the recorder is enabled (it creates the file at
+    start) or has left one behind. With the recorder disabled and no archive, the path
+    stays the absent archive and the readers return their 'no archive' answers."""
+    if ARCHIVE_DB.exists() or not (RECORDER_ENABLED or RECORDER_DB.exists()):
+        return ARCHIVE_DB
+    return RECORDER_DB
+
+
+COLLECTOR_DB = _collector_db_path()
 
 
 def _stats_db_path() -> Path:
     override = os.environ.get("SMAC_STATS_DB")
     if override:
         return Path(override)
-    beside = COLLECTOR_DB.parent / "rt_stats.db"
+    beside = ARCHIVE_DIR / "rt_stats.db"
     if not beside.exists() and (TIER1_DIR / "rt_stats.db").exists():
         return TIER1_DIR / "rt_stats.db"
     return beside
 
 
 STATS_DB = _stats_db_path()
-ARRIVALS_DB = COLLECTOR_DB.parent / "arrivals.db"   # written by reconstruct.py
+ARRIVALS_DB = ARCHIVE_DIR / "arrivals.db"   # written by reconstruct.py
+
+
+def _aim2_dir() -> Path:
+    """data/aim2: SMAC_AIM2_DIR, else the folder beside the archive, else the copy a
+    tier-2 bundle leaves under src/.cache/tier1/aim2 (fetch_tier1.py). crowding.py and
+    aim2/dataset.py (hence aim2/live.py) resolve their files from here."""
+    override = os.environ.get("SMAC_AIM2_DIR")
+    if override:
+        return Path(override)
+    beside = ARCHIVE_DIR.parent / "aim2"
+    if not beside.is_dir() and (TIER1_DIR / "aim2").is_dir():
+        return TIER1_DIR / "aim2"
+    return beside
+
+
+AIM2_DIR = _aim2_dir()
 # Tier 3 of the data bundle: arrivals.db thinned to at most a few thousand delays per
 # stratum, packed as int16 seconds (aim2/export_tier3.py). Read by delay_samples() and
 # origin_departure_stats() only when the archive is absent.
@@ -81,10 +123,10 @@ def _gtfs_index_path() -> Path:
     override = os.environ.get("SMAC_GTFS_DB")
     if override:
         return Path(override)
-    beside = COLLECTOR_DB.parent / "gtfs_index.db"
-    if beside.exists() or (COLLECTOR_DB.parent.is_dir() and os.access(COLLECTOR_DB.parent, os.W_OK)):
+    beside = ARCHIVE_DIR / "gtfs_index.db"
+    if beside.exists() or (ARCHIVE_DIR.is_dir() and os.access(ARCHIVE_DIR, os.W_OK)):
         return beside
-    return Path(__file__).resolve().parent / ".cache" / "gtfs_index.db"
+    return CACHE_DIR / "gtfs_index.db"
 
 
 GTFS_DB = _gtfs_index_path()

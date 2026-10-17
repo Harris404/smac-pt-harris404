@@ -27,6 +27,7 @@ src/eval/tasks.public_transport.json  evaluation cases
 src/aim2/, src/aim3/                the research layer: residual quantile models, calibration, the description ablation
 src/fetch_tier1.py, src/aim2/bundle_tier1.py  the zone data bundle: fetched on the zone, built on the laptop
 src/aim2/export_tier3.py            thins arrivals.db into the bundle's delay_samples.db (tier 3)
+src/recorder.py                     the agent's own feed recorder for a machine without the archive (tier 2)
 application/                        the console that calls the agent the way the Orchestrator will
 smac-handshake-test/                the conformance test from the course, unchanged
 handshake_report.json               the latest passing report (the proof the course reads)
@@ -154,7 +155,9 @@ The zone has the repository and the network, and nothing else: no archive, no mo
 The agent is built for that case and says so in every answer. Checked on 15 Oct 2026 by
 installing `src/pyproject.toml` into an empty virtual environment and pointing
 `SMAC_RT_DB` at a folder that does not exist: the agent starts, builds its timetable index
-into `src/.cache/` on the first start, and passes the handshake.
+into `src/.cache/` on the first start, and passes the handshake. Since 17 Oct 2026 it also
+records the live feeds itself there (`src/recorder.py`, below), so the signals that only
+need the last few hours of revisions work without the archive.
 
 | capability | on the zone | needs the archive or model files |
 |---|---|---|
@@ -162,8 +165,8 @@ into `src/.cache/` on the first start, and passes the handshake.
 | live feed: operator predictions, vehicle reporting, live headway gaps | yes | |
 | `check_service_alerts` | yes | |
 | `assess_journey_feasibility` | yes, with the tier-3 bundle below: every leg draws from real observed delays, thinned to at most 3 000 per route x day type x band (`delay_strata_used` ends in `:export`); without it, legs the feed cannot see are simulated on time and `delay_strata_used` says `none` | the scheduled headway charged for a missed transfer (900 s assumed on the zone, read from the archive on the laptop) |
-| `get_arrival_prediction`: p10/p50/p90 range | lookup v1 quantiles with the tier-1 bundle below (`interval_method` says which); none without it | the served LightGBM intervals and their daily calibration shifts (`/aim2`) |
-| `prediction_stability` | not available: no revision history | `seq_rt.db`, `arrivals.db` (`/rtdata`) |
+| `get_arrival_prediction`: p10/p50/p90 range | lookup v1 quantiles with the tier-1 bundle below (`interval_method` says which); with the tier-2 bundle the served LightGBM intervals once the built-in recorder has four hours of feed behind it (the `model` block says `warming`, then `warm`); none without a bundle | the daily refit of the calibration shifts (the zone applies the shifts the bundle carried) and the confirmed-visit features (`arrivals.db`) |
+| `prediction_stability`, per-trip `trail` and `vehicle` continuity | yes, from the built-in recorder: null for the first poll after a restart, then the same definition over the recorder's last 15 minutes | |
 | ghost risk | yes, with the tier-1 bundle below | `rt_stats.db` |
 | `get_headway_regularity`: observed headway and bunching | live gaps only | the reconstructed arrivals |
 | crowding field | yes, with the tier-1 bundle below | `crowding_table.npz`, `capacity_table.npz`, `demand_table.npz`, `results/occupancy-v1/` (`/aim2`) |
@@ -176,8 +179,10 @@ was not, and the `method` field of every other tool says what it was computed fr
 
 The zone cannot hold the archive, so the data it needs arrives in tiers: small bundles
 built on the author's machine, published as release assets, fetched into `src/.cache/`
-(the only folder the zone lets the agent write). **Tiers 1 and 3 are implemented** and
-travel in one bundle; the LightGBM tier (2) is still the plan below.
+(the only folder the zone lets the agent write). **All three tiers are implemented** and
+travel in one bundle: tier 1 (lookup quantiles, ghost risk, crowding), tier 3 (observed
+delay samples) and, with `--tier2`, tier 2 (the served LightGBM run, which on the zone warms
+from the agent's own feed recorder).
 
 #### Tier 1: lookup quantiles, ghost risk, crowding (implemented, 17 Oct 2026)
 
@@ -253,12 +258,11 @@ route M2: the entries should carry `interval_method`, `ghost_risk` and `crowding
 The strata in `rt_stats.db` are rebuilt nightly on the laptop and the crowding tables
 monthly, so a bundle goes stale slowly: build and fetch a new one when they change.
 
-**Not covered by tier 1.** `prediction_stability`, the served LightGBM intervals with their
-daily calibration shifts and the observed headways of `get_headway_regularity` all need
-the live revision archive (`seq_rt.db`, `arrivals.db`), which stays on the laptop. On the
-zone those stay as the table above says, and the `model` block of `get_arrival_prediction`
-keeps saying that no model is deployed. The delay samples behind
-`assess_journey_feasibility` are tier 3, below.
+**Not covered by tier 1.** The served LightGBM intervals are tier 2, below; the delay
+samples behind `assess_journey_feasibility` are tier 3. `prediction_stability` needs no
+bundle at all since the built-in recorder (tier 2 section). The observed headways of
+`get_headway_regularity` need the reconstructed arrivals (`arrivals.db`), which stay on the
+laptop.
 
 #### Tier 3: observed delay samples for the feasibility Monte Carlo (implemented, 17 Oct 2026)
 
@@ -310,16 +314,97 @@ in tier 3. Handshake with `--examples` passed 6/6 on :8013, slowest call 2.3 s.
 Rebuild the export when the archive has grown enough to matter (it is a sample, so weekly
 is plenty) and ship it in the next bundle.
 
-#### Tier 2: the LightGBM intervals (plan, not implemented)
+#### Tier 2: the LightGBM intervals and the built-in feed recorder (implemented, 17 Oct 2026)
 
-The served boosters under `data/aim2/results/live-retrain/<date>/` (the q10, q50 and q90
-boosters, `lgbm_context.npz` and `lgbm_bundle.json`, 38 MB on 15 Oct 2026) and
-`data/aim2/live/model.json` with the newest `shifts_<date>.json` beside it would follow the
-same bundle, release asset and fetch path, with `SMAC_LIVE_DIR` pointing at the unpacked
-folder. But the live model rebuilds its features from the archive at start-up
-(`aim2/live.py`), so shipping the boosters alone does not switch it on; that part needs a
-feature path that works from the live feed only, and until it exists the zone serves the
-lookup intervals of tier 1.
+Two things were missing on the zone: the model files, and the last few hours of feed
+revisions that `aim2/live.py` rebuilds its features from (and that `prediction_stability`,
+the per-trip `trail` and the `vehicle` continuity read). Tier 2 ships the first in the
+bundle and lets the agent record the second itself.
+
+**The recorder** (`src/recorder.py`). When the archive named by `SMAC_RT_DB` (or the default
+path) is absent, the agent starts a daemon thread at process start that polls Translink's
+TripUpdates, VehiclePositions and Alerts feeds every 60 s, the same three requests the
+laptop's collector makes, and writes them into `src/.cache/tier2/seq_rt.db` with the
+collector's exact tables and indexes (`stu_rev`, `stu_dep`, `vpos`, `alerts`,
+`tu_vehicle`, `poll_log`; a stop time update is stored only when its time or delay
+changed, so every row is a revision). `rtdata.COLLECTOR_DB` then points at that file and
+every reader works unchanged. Rows older than six hours are deleted once a minute, so the
+file stays at tens of megabytes instead of the archive's 700 MB a day; WAL mode and short
+transactions keep the tool threads from ever waiting on it. A failed fetch is one log line
+and a `poll_log` row with `ok = 0`; the loop continues. On the laptop and in Docker with the
+archive mounted the recorder never starts.
+
+| variable | default | meaning |
+|---|---|---|
+| `SMAC_RECORDER` | `1` | `0` turns the recorder off; without an archive the readers then answer as before (no stability, no model) |
+| `SMAC_RECORDER_KEEP_S` | `21600` | seconds of feed kept; keep it at or above the model's four-hour warm window or the model never leaves `warming` |
+| `SMAC_CACHE_DIR` | `src/.cache` | moves the whole cache (tier-1 files, the recorder database, the self-built timetable index); tests use a scratch folder |
+
+**Build and fetch the bundle** (laptop; `--tier2` adds the model files, tier 3 comes along when
+`bundles/delay_samples.db` exists):
+
+```bash
+cd src && .venv/bin/python aim2/bundle_tier1.py --tier2 --force   # MANIFEST.json: "tier": 2, "tiers": [1, 2, 3]
+```
+
+It packs the run that `data/aim2/live/model.json` names (`results/live-retrain/<date>/`:
+the q10, q50 and q90 boosters, `lgbm_context.npz`, `lgbm_bundle.json`, 38 MB), `model.json`
+itself, the newest `live/shifts_<date>.json`, and the small files `live.py` reads beside
+them (`nodes.json`, `routes.json`, `rail_bus_map.json`, `nodes_static.json`), each manifest
+entry marked with its tier. `fetch_tier1.py` accepts the tier-2 manifest, requires exactly one
+run with all five files and exactly one shifts file, checks that `model.json` names the run
+that travelled with it, lands everything under `src/.cache/tier1/aim2/` in the `data/aim2`
+layout, and removes older runs and shifts files so the newest file by name is the bundle's.
+A later bundle built without `--tier2` clears the model files again. Hosting and fetching are
+the tier-1 commands above with the new asset (33.7 MB on 17 Oct 2026, sha256
+`661b9c95a288e051...`):
+
+```bash
+scp bundles/smac-tier1-2026-10-17.tar.gz <uq-username>@reit7820-93c09c21.zones.eait.uq.edu.au:/tmp/
+ssh <uq-username>@reit7820-93c09c21.zones.eait.uq.edu.au
+sudo /opt/mcp-agent/.venv/bin/python /opt/mcp-agent/src/fetch_tier1.py /tmp/smac-tier1-2026-10-17.tar.gz
+sudo systemctl restart mcp-agent
+journalctl -u mcp-agent -n 20            # "recorder: no archive at ...: recording the live feeds into ..."
+```
+
+No zone setting changes: `aim2/dataset.OUT_DIR` (hence `live.LIVE_DIR`) falls back to
+`src/.cache/tier1/aim2` when `SMAC_AIM2_DIR` / `SMAC_LIVE_DIR` are unset and `data/aim2`
+beside the archive is absent, the same rule `crowding.py` already used. The deployed venv
+needs `lightgbm` and `numpy`, which `src/pyproject.toml` already lists.
+
+**Honest limits.**
+
+- *Four hours of warm-up after every restart.* The model's features need the revisions,
+  positions and alerts of the last four hours (`live.WARM_H`); the recorder starts empty, so
+  after a restart the `model` block says `state: warming` and the entries carry the lookup
+  v1 intervals until the recorder's oldest `poll_log` row is four hours old (less when the
+  service day began under four hours ago). The archive-backed laptop is warm after the
+  first refresh, as before.
+- *The daily shifts go stale.* On the laptop `aim2/live_calibrate.py` refits the density x
+  horizon shifts every morning; the zone applies the shifts file the bundle carried and the
+  `model` block reports its `age_days` and `stale: true` after seven days. Build and fetch a
+  new bundle to refresh them (and the weekly retrain's boosters).
+- *No confirmed visits.* Geofence confirmation needs the reconstruction's `arrivals.db`,
+  which stays on the laptop; on the zone the model's confirmed-visit features hold their
+  "none yet" values, and `get_headway_regularity` keeps its live gaps without observed
+  headways. The first poll after a restart has no revision pairs yet, so
+  `prediction_stability` is null for that one minute.
+- *Size.* About 100 000 revisions and 25 000 positions an hour on a Saturday evening; six
+  hours of them are a few tens of megabytes of SQLite plus the WAL file, and one poll cycle
+  is three requests of about 0.7 MB in total.
+
+**Checked** on the laptop on 17 Oct 2026 (Saturday evening), agent on :8017 with
+`SMAC_RT_DB` pointing at a folder that does not exist, `SMAC_CACHE_DIR` at a scratch folder
+holding the fetched tier-2 bundle, `SMAC_GTFS_DB` at a copy of the index. Stop 1882 (UQ
+Lakes station), route M2, after one poll: `prediction_stability` 1.0 with 6 visits tracked
+and 0 revisions (null before the first poll), `model.state: warming` with
+`shifts_2026-10-16.json` found (age 1 day). After 21 polls (20 minutes): `prediction_stability`
+0.87 (4 visits, 8 revisions, mean 16 s), `revision_trail` and `vehicle` populated (14-15
+positions, 0 dropouts), `model.state` still `warming` as expected, intervals from lookup v1;
+`poll_log` 63 rows (21 per feed, all ok), `stu_rev` 39 961, `vpos` 7 887 rows, database 5.8 MB
+plus a 4.9 MB WAL. Handshake with `--examples` passed 6/6, slowest call 3.5 s. The
+four-hour mark was not waited for; the laptop's archive-backed instance exercises the warm
+path every day.
 
 ## Evaluate
 

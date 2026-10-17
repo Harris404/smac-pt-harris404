@@ -36,6 +36,7 @@ from pydantic import Field
 import common
 import crowding
 import data
+import recorder
 import router
 import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
@@ -57,7 +58,9 @@ LIVE_HORIZON_S = 20 * 60      # feed predicts reliably this far ahead
 LOOKUP_METHOD = "lookup v1: empirical residual quantiles per route x day type x band x horizon"
 
 # The served residual model warms its live feature state from the archive in the
-# background; until it is ready the tools answer with the lookup quantiles.
+# background; until it is ready the tools answer with the lookup quantiles. On a machine
+# without the archive the agent records the feeds itself first (src/.cache/tier2/seq_rt.db).
+recorder.start()
 rtdata.model_warmup()
 
 

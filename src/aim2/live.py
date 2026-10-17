@@ -25,7 +25,12 @@ source is a minute earlier at most. aim2/live_check.py measures the difference.
 State is warmed from the archive over the last WARM_H hours (a (trip, stop) prediction
 lives about an hour, alerts count over two hours, lag bins over 30 minutes), the
 day-level counters are seeded from SQL aggregates since 04:00, then the collector
-tables are tailed. The service day rolls over at 04:00 as everywhere else.
+tables are tailed. The service day rolls over at 04:00 as everywhere else. The state is
+"warm" only once the revision database reaches back to the start of that window: always
+on the archive, up to WARM_H hours after a restart on a machine whose database is the
+agent's own feed recorder (recorder.py; arrivals.db is then absent and no visit is ever
+confirmed). Model files come from data/aim2 or, without it, the tier-2 bundle's copy under
+src/.cache/tier1/aim2 (rtdata.AIM2_DIR).
 
 Shifts: live/shifts_<date>.json written by aim2/live_calibrate.py from the newest
 complete service days; the newest file is used and its age is reported with every
@@ -387,8 +392,10 @@ class LiveState:
         # one connection each, shared by the refresh thread and the tool threads under self.lock
         self.gx = sqlite3.connect(f"file:{GTFS_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
         self.cx = sqlite3.connect(f"file:{COLLECTOR_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
+        # arrivals.db is optional: without it (the zone, fed by recorder.py) no visit is ever
+        # confirmed and the confirmed-visit features stay at their "none yet" values
         self.ob = (sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
-                   if visits == "stream" else None)
+                   if visits == "stream" and ARRIVALS_DB.exists() else None)
         self.static = node_static(self.gx, model.node_ids)
         self.lat = np.asarray([n["lat"] for n in json.loads((OUT_DIR / "nodes.json").read_text())])
         self.site = W.site_of(self.lat)
@@ -556,6 +563,8 @@ class LiveState:
             while self.replay_i < len(self.replay_visits) and self.replay_visits[self.replay_i][0] <= until:
                 self._visit(*self.replay_visits[self.replay_i]); self.replay_i += 1
             return
+        if self.ob is None:
+            return
         rows = self.ob.execute("""
             SELECT t_known, trip_id, seq, stop_id, route_key, t_arr, t_dep, sched_arr, sched_dep
             FROM observed INDEXED BY ob_known WHERE t_known > ? AND t_known <= ? ORDER BY t_known""",
@@ -595,8 +604,17 @@ class LiveState:
             if self.model.weather:
                 self._weather(until)
             self.last_refresh = until
-            if not self.ready:
+            if not self.ready and self._covered(until):
                 self.ready, self.warmed_at = True, until
+
+    def _covered(self, until: float) -> bool:
+        """Does the revision database reach back to the start of the warm window? The
+        archive always does; the agent's own recorder (recorder.py) starts empty, so for
+        up to WARM_H hours after a restart the state is not warm and the tools answer with
+        the lookup quantiles ("state warming up")."""
+        warm_start = max(self.lo, int(until - self.warm_h * 3600))
+        first = self.cx.execute("SELECT MIN(obs_ts) FROM poll_log").fetchone()[0]
+        return first is not None and first <= warm_start + 2 * REFRESH_S
 
     # ---- per-sample helpers
     def first_seen(self, trip: str, seq: int, now: float):

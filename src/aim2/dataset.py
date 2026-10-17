@@ -36,11 +36,13 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from rtdata import ARRIVALS_DB, COLLECTOR_DB          # noqa: E402
+from rtdata import ARRIVALS_DB, COLLECTOR_DB, AIM2_DIR  # noqa: E402
 from router import GTFS_DB                            # noqa: E402
 from reconstruct import _midnight_epoch, SERVICE_DAY_CUTOVER, PKG_DIR  # noqa: E402
 
-OUT_DIR = COLLECTOR_DB.parent.parent / "aim2"
+# data/aim2 beside the archive (SMAC_AIM2_DIR overrides); on a machine without the archive
+# the tier-2 bundle's copy under src/.cache/tier1/aim2, so live.py finds the served model.
+OUT_DIR = AIM2_DIR
 H_MIN, H_MAX = 30, 3600
 Y_CAP = 3600
 CHUNK = 200_000
