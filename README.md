@@ -93,8 +93,8 @@ docker compose run --rm handshake
 
 Runs the six checks from the spec against the running agent, with one valid call per tool
 from `smac-handshake-test/examples.json`, and writes `handshake_report.json` at the
-repository root. The committed report is from 15 Oct 2026, with the archive and model mounted: all six checks passed, slowest
-call 24 s against a 45 s limit. Without Docker:
+repository root. The committed report is from 17 Oct 2026, run against the zone's public address with its token: all six checks passed, slowest
+call 6.8 s against a 45 s limit. Without Docker:
 
 ```bash
 python -m venv .venv-handshake && .venv-handshake/bin/pip install -r smac-handshake-test/requirements.txt
