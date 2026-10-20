@@ -152,6 +152,12 @@ Then run the handshake test with the token, on the zone or on the laptop (step 7
 DEPLOY.md), and give the token to the tutor through the setup form. After the first deploy
 that succeeds, `sudo mcp-deploy` on its own deploys the latest commit.
 
+The console reaches the zone the same way: with `MCP_TOKEN` set and
+`PT_URL=https://<zone>.uqcloud.net/mcp`, `application/ui.py` sends the token as a bearer header
+on every request, and `application/run_presets.py` runs the six preset questions through the
+console's own router and writes the tools chosen, the headlines returned and the answers to
+`review/zone-presets-<date>.md` (no token in the file).
+
 ### What works on the zone
 
 The zone has the repository and the network, and nothing else: no archive, no model files.

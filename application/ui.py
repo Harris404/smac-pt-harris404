@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import os
 import sys
 import time
@@ -24,7 +25,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import anyio
+from contextlib import asynccontextmanager
 from mcp.client import Client
+from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 from starlette.applications import Starlette
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
@@ -48,6 +51,27 @@ AGENTS = [
      "url": os.environ.get("PT_URL", "http://127.0.0.1:8000/mcp")},
 ]
 
+
+@asynccontextmanager
+async def bearer_transport(url: str, token: str):
+    """Streamable HTTP with `Authorization: Bearer <token>` on every request."""
+    async with create_mcp_http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+        async with streamable_http_client(url, http_client=http) as streams:
+            yield streams
+
+
+def connect(url: str, read_timeout_seconds: float) -> Client:
+    """The client for one agent.
+
+    A deployed zone sits behind a bearer token; the laptop agent does not. With
+    MCP_TOKEN set, every request carries it. The token is read here and nowhere
+    else, and never logged.
+    """
+    token = os.environ.get("MCP_TOKEN", "").strip()
+    server = bearer_transport(url, token) if token else url
+    return Client(server, read_timeout_seconds=read_timeout_seconds)
+
+
 def readable(exc: BaseException) -> str:
     """An unreachable agent surfaces as an ExceptionGroup wrapping the real error.
 
@@ -68,7 +92,7 @@ async def discover() -> list[dict]:
     async def one(agent: dict) -> dict:
         row = {**agent, "online": False, "tools": [], "health": None, "error": None}
         try:
-            async with Client(agent["url"], read_timeout_seconds=20) as client:
+            async with connect(agent["url"], read_timeout_seconds=20) as client:
                 listing = await client.list_tools()
                 row["tools"] = [
                     {
@@ -135,7 +159,7 @@ async def call(agent_id: str, tool: str, arguments: dict) -> dict:
     if agent is None:
         raise ValueError(f"no agent called {agent_id!r}")
     started = time.perf_counter()
-    async with Client(agent["url"], read_timeout_seconds=50) as client:
+    async with connect(agent["url"], read_timeout_seconds=50) as client:
         result = await client.call_tool(tool, arguments)
     payload = unwrap(result)
     return {
@@ -280,6 +304,37 @@ def first_object(text: str) -> str:
     return text[start:]
 
 
+_WRAPPED_TEXT = re.compile(r'"text"\s*:\s*"(.*)"\s*\}?\s*$', re.S)
+
+
+def unwrap_answer(text: str) -> str:
+    """The answer sentence from a reply that wrapped it in the router's own JSON once too
+    often: a model sometimes returns {"action": "answer", "text": "\"action\": \"answer\",
+    \"text\": \"...\"}"} or a bare `"action": "answer", "text": "..."}`, and the demo then
+    showed the wrapper (zone run, 20 Oct 2026, pt-feasibility). Returns the text unchanged
+    when it is not wrapped."""
+    body = text.strip()
+    for _ in range(3):
+        if body.startswith("{"):
+            try:
+                inner = parse_router_reply(body)
+                if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+                    body = inner["text"].strip()
+                    continue
+            except (json.JSONDecodeError, ValueError, SyntaxError, IndexError):
+                pass
+        m = _WRAPPED_TEXT.search(body)
+        if m and body.lstrip().startswith(('"action"', "{", "'action'")):
+            raw = m.group(1)
+            try:
+                body = json.loads('"' + raw + '"').strip()
+            except json.JSONDecodeError:
+                body = raw.replace('\\"', '"').strip()
+            continue
+        break
+    return body
+
+
 def parse_router_reply(text: str) -> dict:
     body = text.strip()
     if body.startswith("```"):
@@ -319,14 +374,14 @@ async def run_with_model(query: dict, agents: list[dict],
         try:
             decision = parse_router_reply(reply)
         except (json.JSONDecodeError, ValueError, SyntaxError, IndexError):
-            trace.append({"kind": "answer", "text": reply.strip()})
+            trace.append({"kind": "answer", "text": unwrap_answer(reply)})
             return trace
 
         if decision.get("action") == "answer":
             # A model occasionally returns the right shape with an empty string.
             # Fall back to a line built from the last tool result rather than
             # showing a blank card.
-            text = decision.get("text", "").strip()
+            text = unwrap_answer(decision.get("text", ""))
             if not text:
                 last = next((s["result"] for s in reversed(trace) if s["kind"] == "call"), {})
                 text = headline(last) if last else "The model returned an empty answer."

@@ -929,6 +929,10 @@ def _mins(sec) -> str:
     return f"{round(m)} min"
 
 
+def _gap_evenness(cov: float) -> str:
+    return "fairly even" if cov < 0.4 else "variable" if cov < 0.8 else "very uneven"
+
+
 def _headway_headline(route_key: str, stop_name: str, stats: dict, live_gaps: list, bunch_now) -> str:
     one, many = _vehicle(route_key)
     obs, sched, cov = stats["observed_headway_s"], stats["scheduled_headway_s"], stats["headway_cov"]
@@ -1137,12 +1141,16 @@ def get_headway_regularity(
         "n_gaps": stats["n_gaps"],
         "scheduled_headway_s": stats["scheduled_headway_s"],
         "observed_headway_s": stats["observed_headway_s"],
-        "headway_cov": stats["headway_cov"],
+        # the spread in words first: a relay that quotes this field says "the gaps vary",
+        # not "coefficient of variation 0.69" (console audits of 8 and 20 Oct)
+        "gap_evenness": _gap_evenness(stats["headway_cov"]),
         "bunched_share": stats["bunched_share"],
         "bunching_threshold_s": stats["bunching_threshold_s"],
-        "stratum": stats["stratum"],
         "live_next_gaps_s": live_gaps,
         "live_bunch_forming": bunch_now,
+        "stratum": stats["stratum"],
+        "detail": {"headway_cov": stats["headway_cov"],
+                   "headway_cov_note": "coefficient of variation of the observed gaps; gap_evenness is the same number in words"},
         "method": "geofence-reconstructed arrivals (100 m fence, interpolated "
                   "crossings); bunching threshold 0.5 x scheduled headway"
                   + (f"; statistics precomputed from the last {window_days or 'few'} days of the archive "
