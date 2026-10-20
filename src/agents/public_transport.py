@@ -45,7 +45,19 @@ AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
 VERSION = "0.10.1"
 
 check_identity(AGENT_NAME, VERSION)
-mcp = MCPServer(name=AGENT_NAME, version=VERSION)
+# Server-level description and instructions travel in the initialize response. The
+# course console routes on tool descriptions alone; an orchestrator that also reads
+# these gets one more line to tell this agent from the other public-transport ones.
+AGENT_DESCRIPTION = ("South East Queensland bus and train reliability: every arrival time comes with a "
+                     "calibrated p10/p50/p90 range, a prediction-stability score and a no-show risk; "
+                     "journeys come with the probability of making a deadline.")
+AGENT_INSTRUCTIONS = ("Use this agent when the question is about how reliable, stable or likely a bus or "
+                      "train time is, how regular a route runs, or whether a journey will make a deadline. "
+                      "Answer arrival questions from the headline and upcoming fields, not scheduled_next. "
+                      "Every response carries sources; refusals are structured and mean the question is "
+                      "outside SEQ or the data cannot support it.")
+mcp = MCPServer(name=AGENT_NAME, version=VERSION, description=AGENT_DESCRIPTION,
+                instructions=AGENT_INSTRUCTIONS)
 
 # geocode=False: all five domain-tool slots are reserved for this agent's own
 # capabilities, and none of them takes a raw lat/lon.
