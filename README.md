@@ -521,7 +521,7 @@ docker compose exec public_transport python eval/run_eval.py --tasks eval/tasks.
 
 Twelve cases: the expected tool, its arguments and time-independent facts about the
 output (stop names, route keys, out-of-scope reasons, the presence of `sources`). Every run
-is logged to W&B. 12 of 12 pass on 8 Oct 2026.
+is logged to W&B. 12 of 12 pass on 21 Oct 2026 (run mk92nhga), against the agent as deployed on the zone that day.
 
 ## Ask your agent anything
 
