@@ -348,7 +348,8 @@ def _ghost_words(entry: dict, basis: str, many: str = "buses") -> str:
         parts.append(f"about {x} in 10 of these {many} were cancelled or disappeared before arrival")
     if unconfirmed >= 0.3:
         y = max(1, min(9, round(unconfirmed * 10)))
-        parts.append(f"{'another ' if parts else ''}{y} in 10 could not be confirmed either way")
+        parts.append(f"another {y} in 10 could not be confirmed either way" if parts
+                     else f"about {y} in 10 of these {many} could not be confirmed either way")
     if not parts:
         return ""
     return ", and ".join(parts) + ", so treat the time as unconfirmed"
@@ -922,9 +923,16 @@ def _headway_headline(route_key: str, stop_name: str, stats: dict, live_gaps: li
     gaps = ("and the gaps are fairly even" if cov < 0.4 else "and the gaps vary" if cov < 0.8
             else "and the gaps vary a lot")
     wait = obs * (1 + cov * cov) / 2            # mean wait for someone who turns up without checking
+    # "the timetable says 5 min, but in practice 5 min" reads as a contradiction when the two
+    # round to the same words: say so plainly and let the spread carry the point.
+    same = _mins(sched) == _mins(obs)
+    held = ("and in practice that holds, with fairly even gaps" if cov < 0.4
+            else "and in practice that holds on average, though the gaps vary" if cov < 0.8
+            else "and in practice that holds on average, though the gaps vary a lot")
+    actual = held if same else f"but in practice one comes about every {_mins(obs)} {gaps}"
     s = (f"{_named(route_key)} at {stop_name}, {_DAY_WORDS.get(stats['day_type'], stats['day_type'])} "
          f"{_BAND_WORDS.get(stats['band'], stats['band'])}: the timetable says a {one} every {_mins(sched)}, "
-         f"but in practice one comes about every {_mins(obs)} {gaps}. About "
+         f"{actual}. About "
          f"{round(stats['bunched_share'] * 100)} {many} in 100 arrive right behind the one before (within "
          f"{_mins(stats['bunching_threshold_s'])}). Turn up without checking and you will typically wait about "
          f"{_mins(wait)}.")
