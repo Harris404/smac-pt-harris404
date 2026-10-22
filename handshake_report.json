@@ -2,7 +2,7 @@
   "harness_version": "1.0.1",
   "url": "https://reit7820-93c09c21.uqcloud.net/mcp",
   "agent": "smac-pt-reliability",
-  "tested_at": "2026-10-17T05:00:17.446346+00:00",
+  "tested_at": "2026-10-22T23:10:01.553210+00:00",
   "passed": true,
   "checks": [
     {
@@ -91,7 +91,7 @@
       "findings": [
         {
           "level": "INFO",
-          "message": "18 calls, slowest `get_arrival_prediction` at 6.76s (limit 45s)"
+          "message": "18 calls, slowest `get_arrival_prediction` at 7.98s (limit 45s)"
         }
       ]
     }
@@ -100,109 +100,109 @@
     {
       "tool": "(initialize)",
       "purpose": "initialize",
-      "seconds": 0.096,
+      "seconds": 0.045,
       "outcome": "ok"
     },
     {
       "tool": "health",
       "purpose": "health",
-      "seconds": 0.03,
+      "seconds": 0.034,
       "outcome": "ok"
     },
     {
       "tool": "get_arrival_prediction",
       "purpose": "valid call",
-      "seconds": 6.757,
+      "seconds": 7.983,
       "outcome": "ok"
     },
     {
       "tool": "check_service_alerts",
       "purpose": "valid call",
-      "seconds": 0.175,
+      "seconds": 0.033,
       "outcome": "ok"
     },
     {
       "tool": "get_headway_regularity",
       "purpose": "valid call",
-      "seconds": 0.128,
+      "seconds": 0.038,
       "outcome": "ok"
     },
     {
       "tool": "plan_journey",
       "purpose": "valid call",
-      "seconds": 0.222,
+      "seconds": 0.583,
       "outcome": "ok"
     },
     {
       "tool": "assess_journey_feasibility",
       "purpose": "valid call",
-      "seconds": 3.18,
+      "seconds": 3.871,
       "outcome": "ok"
     },
     {
       "tool": "get_arrival_prediction",
       "purpose": "malformed: missing required arguments",
-      "seconds": 0.121,
+      "seconds": 0.033,
       "outcome": "tool_error"
     },
     {
       "tool": "get_arrival_prediction",
       "purpose": "malformed: wrong type for `stop_id`",
-      "seconds": 0.126,
+      "seconds": 0.034,
       "outcome": "tool_error"
     },
     {
       "tool": "check_service_alerts",
       "purpose": "malformed: wrong type for `route`",
-      "seconds": 0.116,
+      "seconds": 0.034,
       "outcome": "tool_error"
     },
     {
       "tool": "get_headway_regularity",
       "purpose": "malformed: missing required arguments",
-      "seconds": 0.339,
+      "seconds": 0.032,
       "outcome": "tool_error"
     },
     {
       "tool": "get_headway_regularity",
       "purpose": "malformed: wrong type for `stop_id`",
-      "seconds": 0.073,
+      "seconds": 0.034,
       "outcome": "tool_error"
     },
     {
       "tool": "plan_journey",
-      "purpose": "malformed: missing required arguments",
-      "seconds": 0.078,
-      "outcome": "tool_error"
-    },
-    {
-      "tool": "plan_journey",
-      "purpose": "malformed: wrong type for `origin`",
-      "seconds": 0.119,
-      "outcome": "tool_error"
-    },
-    {
-      "tool": "assess_journey_feasibility",
       "purpose": "malformed: missing required arguments",
       "seconds": 0.029,
       "outcome": "tool_error"
     },
     {
+      "tool": "plan_journey",
+      "purpose": "malformed: wrong type for `origin`",
+      "seconds": 0.031,
+      "outcome": "tool_error"
+    },
+    {
+      "tool": "assess_journey_feasibility",
+      "purpose": "malformed: missing required arguments",
+      "seconds": 0.033,
+      "outcome": "tool_error"
+    },
+    {
       "tool": "assess_journey_feasibility",
       "purpose": "malformed: wrong type for `origin`",
-      "seconds": 0.127,
+      "seconds": 0.033,
       "outcome": "tool_error"
     },
     {
       "tool": "smac_tool_that_does_not_exist",
       "purpose": "malformed: unknown tool name",
-      "seconds": 0.171,
+      "seconds": 0.035,
       "outcome": "tool_error"
     },
     {
       "tool": "health",
       "purpose": "liveness after malformed calls",
-      "seconds": 0.118,
+      "seconds": 0.03,
       "outcome": "ok"
     }
   ]
