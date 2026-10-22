@@ -549,10 +549,11 @@ docker compose exec -T public_transport python ask.py < prompt.txt
   information adds 0.1% when handed to the boosters as columns and 0.4% as a propagated
   stop embedding; a plain MLP on the same inputs trails the boosters by only 1%, so the
   gap is the graph model's data path, not the graph.
-- Aim 3, tool descriptions: 60 gold queries x three description conditions x three models.
-  Tool selection rises from 0.65-0.83 with names alone to 1.00 with the served
-  descriptions; the deterministic relay score rises from 0.88 to 0.96, the judged one moves
-  less.
+- Aim 3, tool descriptions: 60 gold queries x three description conditions x four models
+  (claude-sonnet-5, claude-haiku-4-5, gpt-4o-mini, gpt-5.6-luna). Tool selection rises from
+  0.62-0.83 with names alone to 0.95-1.00 with the served descriptions; argument correctness
+  from 0.60-0.81 to 0.94-0.99; the deterministic relay score from 0.86-0.94 to 0.89-0.97, the
+  judged one moves less.
 - Crowding: the SEQ feed publishes no occupancy, so the field combines Translink's go-card
   loads, the capacity tracker, and a model trained on Sydney's occupancy feed whose ranking
   agrees with the tracker in Brisbane.
