@@ -124,16 +124,35 @@ def install(bundle_url: str, advertised: dict[str, str]) -> dict:
                                  "(an upload in progress?); trying again at the next check")
         manifest.pop("_files", None)
         (NEW_DIR / ft.MANIFEST_NAME).write_text(json.dumps(manifest, indent=1))
-        first = not ft.TIER1_DIR.exists()
-        if not first:
-            os.rename(ft.TIER1_DIR, OLD_DIR)
-        os.rename(NEW_DIR, ft.TIER1_DIR)
-        shutil.rmtree(OLD_DIR, ignore_errors=True)
-        manifest["_first"] = first
+        manifest["_first"] = _swap_in(NEW_DIR)
         return manifest
     finally:
         shutil.rmtree(incoming, ignore_errors=True)
         shutil.rmtree(NEW_DIR, ignore_errors=True)
+
+
+def _swap_in(new_dir: Path) -> bool:
+    """Make new_dir the live tier1 folder with two renames. Returns True on a first install.
+
+    The previous folder goes to a name of its own (tier1.old-<time>) rather than a fixed
+    tier1.old: a bundle put in place by hand with sudo is owned by root, the service cannot
+    delete its files, and a fixed name then blocked every later swap with FileExistsError
+    (zone, 23 Oct 2026). Whatever cannot be removed is left behind and named in the log."""
+    first = not ft.TIER1_DIR.exists()
+    if not first:
+        old = ft.CACHE_DIR / f"tier1.old-{int(time.time())}-{os.getpid()}"
+        os.rename(ft.TIER1_DIR, old)
+    os.rename(new_dir, ft.TIER1_DIR)
+    if not first:
+        shutil.rmtree(old, ignore_errors=True)
+    leftovers = sorted(p.name for p in ft.CACHE_DIR.glob("tier1.old*") if p.is_dir())
+    for name in leftovers:
+        shutil.rmtree(ft.CACHE_DIR / name, ignore_errors=True)
+    leftovers = sorted(p.name for p in ft.CACHE_DIR.glob("tier1.old*") if p.is_dir())
+    if leftovers:
+        _log(f"could not remove {', '.join(leftovers)} (owned by another user?); "
+             f"harmless, remove by hand: sudo rm -rf {ft.CACHE_DIR}/tier1.old*")
+    return first
 
 
 def _notify_readers() -> None:
