@@ -553,7 +553,20 @@ docker compose exec -T public_transport python ask.py < prompt.txt
   (claude-sonnet-5, claude-haiku-4-5, gpt-4o-mini, gpt-5.6-luna). Tool selection rises from
   0.62-0.83 with names alone to 0.95-1.00 with the served descriptions; argument correctness
   from 0.60-0.81 to 0.94-0.99; the deterministic relay score from 0.86-0.94 to 0.89-0.97, the
-  judged one moves less.
+  judged one moves less. Per cell (60 queries each; A = names and argument types only,
+  B = behaviour and field contents, C = the served, uncertainty-aware text):
+
+  | model | tool selected A / B / C | arguments A / B / C | relay, deterministic A / B / C | run |
+  |---|---|---|---|---|
+  | claude-sonnet-5 | .833 / .983 / 1.000 | .808 / .958 / .992 | .883 / .914 / .957 | 24 Sep (C again 12 and 13 Oct: 1.000 / .992 / .958, .936) |
+  | claude-haiku-4-5 | .617 / .933 / .950 | .600 / .847 / .942 | .893 / .963 / .965 | 22 Oct |
+  | gpt-4o-mini | .783 / .983 / 1.000 | .708 / .900 / .942 | .942 / .901 / .908 | 10 Sep |
+  | gpt-5.6-luna | .650 / .867 / 1.000 | .608 / .836 / .986 | .856 / .849 / .887 | 10 Sep |
+
+  Tool selection and arguments are scored deterministically against the gold labels; the
+  10 Sep runs used the September wording of the descriptions (C then 10.6k characters,
+  now 14.0k). Judged relay scores (an LLM judge over the same rubric) are in
+  `data/aim3/results/` and the result files named in `src/descriptions.md`.
 - Crowding: the SEQ feed publishes no occupancy, so the field combines Translink's go-card
   loads, the capacity tracker, and a model trained on Sydney's occupancy feed whose ranking
   agrees with the tracker in Brisbane.
