@@ -7,9 +7,8 @@ common.py - tools every agent gets, so nobody writes them twice.
 
 Two tools live here.
 
-`health` is mandatory and its shape is fixed across the cohort, so there
-is nothing to gain from fifty-five separate copies drifting apart. Only the
-identity and the source list differ, and those are arguments.
+`health` has one fixed shape, so there is nothing to gain from
+separate copies drifting apart. Only the identity and the source list differ, and those are arguments.
 
 `geocode_place` is here because almost every spatial tool needs a coordinate,
 people ask questions using place names, and a model that guesses a coordinate
@@ -18,8 +17,8 @@ St Lucia, one returned a point 261 m from OpenStreetMap's. Any agent whose
 tools take a lat/lon should register it.
 
 Registering it is opt-in. A tool nobody in your domain needs still costs you: it
-sits in the Orchestrator's menu and attracts calls that should have gone
-elsewhere. The policy agent turns it off because its data has no geography.
+sits in the orchestrator's menu and attracts calls that should have gone
+elsewhere. The public transport agent turns it off: its queries name stops.
 
 These count towards the limit of five domain tools, same as anything else.
 `health` does not.
@@ -96,7 +95,7 @@ def register(
         hit = data.geocode(place)
         if hit is None:
             # Do NOT echo the unmatched input back. Whatever was passed in is
-            # untrusted free text, and your response is read by the Orchestrator's
+            # untrusted free text, and your response is read by the orchestrator's
             # model - echoing it verbatim is an indirect prompt-injection path.
             # Reporting the failure without replaying the payload costs nothing.
             return out_of_scope(

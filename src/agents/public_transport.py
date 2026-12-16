@@ -8,7 +8,7 @@ the question they leave unanswered: how much can this prediction be trusted?
 Arrival information is returned as an empirical distribution (p50/p90) with an
 explicit measure of how unstable the underlying prediction has recently been.
 
-Tool inventory (spec allows five; geocode_place is switched off - transit
+Tool inventory (limited to five; geocode_place is switched off - transit
 queries name stops, and stop-name resolution against GTFS stops.txt is this
 agent's own citable data, planned inside plan_journey):
 
@@ -41,12 +41,12 @@ import router
 import rtdata
 from smac import BRISBANE_TZ, check_identity, guard, out_of_scope, respond, seconds
 
-AGENT_NAME = "smac-pt-reliability"   # TODO: confirm slot at Week 3 scoping
+AGENT_NAME = "smac-pt-reliability"
 VERSION = "0.10.1"
 
 check_identity(AGENT_NAME, VERSION)
 # Server-level description and instructions travel in the initialize response. The
-# course console routes on tool descriptions alone; an orchestrator that also reads
+# console routes on tool descriptions alone; an orchestrator that also reads
 # these gets one more line to tell this agent from the other public-transport ones.
 AGENT_DESCRIPTION = ("South East Queensland bus and train reliability: every arrival time comes with a "
                      "calibrated p10/p50/p90 range, a prediction-stability score and a no-show risk; "
@@ -96,7 +96,7 @@ _ensure_timetable_index()
 
 
 # ---------------------------------------------------------- timetable index refresh
-# Translink republishes the GTFS package about weekly and the zone runs the agent as
+# Translink republishes the GTFS package about weekly and the server runs the agent as
 # one long-lived service with no cron, so the index built above would otherwise go
 # stale until the next deploy. A daemon thread checks the package's Last-Modified
 # once at start and then every SMAC_GTFS_REFRESH_S seconds (default a day, 0 turns
@@ -150,7 +150,7 @@ if GTFS_REFRESH_S > 0:
 import bundle_refresh                                               # noqa: E402
 bundle_refresh.start()
 
-# Routes the demo questions, the evaluation and the handshake examples touch: their delay
+# Routes the demo questions and the evaluation touch: their delay
 # samples are read once in the background so a first feasibility question does not wait
 # 10-50 s for archive scans (one per route, cached for the life of the process).
 PREWARM_ROUTES = ("M2", "M1", "700", "333", "169", "66", "61", "199", "109", "192", "222", "275",
@@ -1670,7 +1670,7 @@ def assess_journey_feasibility(
             }
             if p1 > payload["recommended"]["success_probability"]:
                 payload["safer_option"] = option
-                # seconds, not minutes: the spec names every duration in seconds (handshake check 4)
+                # seconds, not minutes: every duration is named in seconds
                 payload["recommended_buffer_s"] = int(rides[0]["board_s"] - r1[0]["board_s"])
             else:
                 # leaving earlier does not help today (its own trip is late,
@@ -1743,7 +1743,7 @@ def _feas_payload(rides, walks, finals, miss, tags, deadline_ts, deadline_s,
 
 
 if __name__ == "__main__":
-    # 127.0.0.1 on the UQCloud zone, which checks http://127.0.0.1:8000/mcp after a deploy.
+    # Loopback by default: the server has no authentication of its own.
     # Docker sets HOST=0.0.0.0 (compose.yml) so the port reaches the laptop; the local
     # launch command sets PORT=8001 beside the Docker stack.
     mcp.run(transport="streamable-http", host=os.environ.get("HOST", "127.0.0.1"),

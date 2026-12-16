@@ -4,12 +4,12 @@ data.py - fetching open data, with a cache.
 Two sources, both open, both keyless:
 
   * Translink SEQ GTFS, a 28 MB ZIP archive published on data.qld.gov.au.
-  * OpenStreetMap place lookup, via Nominatim (ODbL). The specification requires openly
-    licensed sources, which rules out Google Maps geocoding.
+  * OpenStreetMap place lookup, via Nominatim (ODbL). Only openly licensed
+    sources are used, which rules out Google Maps geocoding.
 
 Everything is cached on disk. That is not an optimisation: a tool call must
 return within 45 seconds, and Nominatim's public endpoint allows only one
-request per second. Fifty-five agents calling it live would get the cohort
+request per second. Calling it live from many agents would get them
 blocked.
 """
 
@@ -33,7 +33,7 @@ CACHE_DIR.mkdir(exist_ok=True)
 
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
 OSM_LICENCE = "© OpenStreetMap contributors, ODbL 1.0"
-USER_AGENT = "REIT7820-SMAC-agent/0.1 (UQ teaching project)"
+USER_AGENT = "smac-pt-reliability/0.10"
 
 _nominatim_lock = threading.Lock()
 _nominatim_last = 0.0

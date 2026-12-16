@@ -1,12 +1,11 @@
 """
 aim3/conditions.py - the three description conditions of the Aim 3 ablation.
 
-Tool names, schemas and implementation are held constant; only the words change
-(proposal, Interface layer and description ablation):
+Tool names, schemas and implementation are held constant; only the words change:
 
     A  minimal            the name and the argument names with their JSON types, nothing else
     B  functional         the v1 text of descriptions.md - an accurate account of behaviour
-                          and fields, written before any Orchestrator testing (27 Aug 2026)
+                          and fields, written before any orchestrator testing (27 Aug 2026)
     C  uncertainty-aware  the served docstring (tools/list): B plus quantile semantics,
                           applicability conditions, data-quality caveats and relay guidance
 

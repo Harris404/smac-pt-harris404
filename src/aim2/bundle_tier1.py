@@ -7,7 +7,7 @@ aim2/bundle_tier1.py - pack the tier-1 data bundle on the author's machine.
 Tier 1 is the small, archive-derived data behind get_arrival_prediction's lookup
 residual quantiles, ghost risk and crowding field: rt_stats.db beside the archive, the
 three data/aim2/*_table.npz tables and results/occupancy-v1/{crowding.json,
-no_seat_lgbm_no_dwell.txt}. The list lives in fetch_tier1.TIER1_FILES, which the zone-side
+no_seat_lgbm_no_dwell.txt}. The list lives in fetch_tier1.TIER1_FILES, which the server-side
 fetcher checks against; this script packs exactly those six files and refuses to pack
 anything else (there is no option to add a file). The bundle carries MANIFEST.json with
 the sha256 sum and size of every member.
@@ -27,7 +27,7 @@ boosters, lgbm_context.npz, lgbm_bundle.json - 38 MB), model.json itself, the ne
 live/shifts_<date>.json, and the small files aim2/live.py reads beside them (nodes.json,
 routes.json, rail_bus_map.json, nodes_static.json when present). The manifest then says
 "tier": 2 and lists every tier in "tiers" ([1, 2] or [1, 2, 3]); each file entry carries its
-own "tier". On the zone the model warms from the agent's feed recorder (recorder.py).
+own "tier". On the server the model warms from the agent's feed recorder (recorder.py).
 """
 
 from __future__ import annotations

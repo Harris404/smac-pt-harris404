@@ -1,27 +1,27 @@
 """
-aim2/publish_bundle.py - rebuild the zone's data bundle and push it to the rolling release.
+aim2/publish_bundle.py - rebuild the server's data bundle and push it to the rolling release.
 
     cd src && .venv/bin/python aim2/publish_bundle.py              # build + upload
     cd src && .venv/bin/python aim2/publish_bundle.py --dry-run    # build, print the gh commands
     cd src && .venv/bin/python aim2/publish_bundle.py --no-build   # upload the bundle already in bundles/
 
 The laptop side of the automated bundle path. Every morning after aim2/live_calibrate.py
-has written the day's shifts (launchd au.edu.uq.reit7820.calibrate, 04:30, done by about
-04:50) this script, scheduled by ops/au.edu.uq.reit7820.bundle.plist at 05:00:
+has written the day's shifts (launchd smac.calibrate, 04:30, done by about
+04:50) this script, scheduled by ops/smac.bundle.plist at 05:00:
 
 1. waits while a calibration is still running (up to --wait-calibrate minutes), so the
    bundle carries today's shifts and not yesterday's;
 2. rebuilds bundles/smac-tier1-<today>.tar.gz with bundle_tier1.build(--tier2 --force):
    rt_stats.db, the aim2 tables, the served LightGBM run, the newest shifts file,
    delay_samples.db when it exists;
-3. uploads it to the GitHub release tagged `zone-bundle` on the course repository under
+3. uploads it to the GitHub release tagged `zone-bundle` on the repository under
    the fixed asset name smac-tier1-latest.tar.gz, with the bundle's MANIFEST.json beside
    it (`gh release upload --clobber`, so the two assets are replaced in place and the
    release keeps one address), and rewrites the release notes with the build time and
    sha256. The release is created once with `gh release create zone-bundle` when it does
    not exist yet.
 
-On the zone, src/bundle_refresh.py polls that release's MANIFEST.json and installs the
+On the server, src/bundle_refresh.py polls that release's MANIFEST.json and installs the
 bundle when its sums changed; nothing else is needed there. `gh` must be logged in as an
 account with write access to the repository (`gh auth status`); --dry-run runs the build
 and the read-only `gh release view` and prints the commands it would run instead of
@@ -50,7 +50,7 @@ sys.path.insert(0, str(SRC))
 
 from fetch_tier1 import DEFAULT_ASSET, MANIFEST_NAME, sha256_of          # noqa: E402
 
-REPO = os.environ.get("SMAC_BUNDLE_REPO", "uq-smart-mobility-collective/smac-pt-harris404")
+REPO = os.environ.get("SMAC_BUNDLE_REPO", "Harris404/smac-pt-harris404")
 TAG = os.environ.get("SMAC_BUNDLE_TAG", "zone-bundle")
 BUNDLES = SRC.parent / "bundles"
 CALIBRATE_MARKS = ("aim2/live_calibrate.py", "live-calibrate.sh")    # what pgrep looks for
@@ -129,15 +129,15 @@ def publish(bundle: Path, dry_run: bool, repo: str = REPO, tag: str = TAG) -> No
         asset, manifest_path, manifest = stage(bundle, Path(tmp))
         digest = sha256_of(bundle)
         shifts = [n for n in manifest["files"] if "/shifts_" in n]
-        notes = (f"Rolling data bundle for the zone, replaced in place by aim2/publish_bundle.py. "
+        notes = (f"Rolling data bundle for the server, replaced in place by aim2/publish_bundle.py. "
                  f"Built {manifest.get('built_at')} from {bundle.name}, tiers {manifest.get('tiers')}, "
                  f"{bundle.stat().st_size / 1e6:.1f} MB, sha256 {digest}"
                  + (f", shifts {shifts[0].rsplit('/', 1)[1]}" if shifts else "")
-                 + f". The zone follows it with SMAC_BUNDLE_URL=https://api.github.com/repos/{repo}/releases/tags/{tag}.")
+                 + f". The server follows it with SMAC_BUNDLE_URL=https://api.github.com/repos/{repo}/releases/tags/{tag}.")
         if not exists:
-            run([gh, "release", "create", tag, "--repo", repo, "--title", "zone data bundle (rolling)",
+            run([gh, "release", "create", tag, "--repo", repo, "--title", "server data bundle (rolling)",
                  "--notes", notes, "--latest=false"], dry_run)
-        # the bundle first, the manifest last: a zone that reads in between sees the old
+        # the bundle first, the manifest last: a server that reads in between sees the old
         # manifest with the old bundle, or the new manifest with the new bundle
         run([gh, "release", "upload", tag, str(asset), "--clobber", "--repo", repo], dry_run)
         run([gh, "release", "upload", tag, str(manifest_path), "--clobber", "--repo", repo], dry_run)
@@ -148,7 +148,7 @@ def publish(bundle: Path, dry_run: bool, repo: str = REPO, tag: str = TAG) -> No
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Rebuild the zone bundle and upload it to the rolling GitHub release")
+    ap = argparse.ArgumentParser(description="Rebuild the server bundle and upload it to the rolling GitHub release")
     ap.add_argument("--dry-run", action="store_true", help="build, then print the gh commands instead of running them")
     ap.add_argument("--no-build", action="store_true", help="upload the newest bundle in bundles/ as it is")
     ap.add_argument("--repo", default=REPO)

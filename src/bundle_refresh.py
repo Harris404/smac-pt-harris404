@@ -1,7 +1,7 @@
 """
-bundle_refresh.py - keep the zone's data bundle current without a restart or a copy by hand.
+bundle_refresh.py - keep the server's data bundle current without a restart or a copy by hand.
 
-The zone runs the agent as one long-lived service with no cron and no archive; its lookup
+The server runs the agent as one long-lived service with no cron and no archive; its lookup
 quantiles, ghost risk, crowding tables, delay samples, LightGBM run and daily calibration
 shifts all arrive in the bundle that aim2/bundle_tier1.py packs and fetch_tier1.py unpacks
 into src/.cache/tier1/. On the laptop aim2/publish_bundle.py rebuilds that bundle every
@@ -137,7 +137,7 @@ def _swap_in(new_dir: Path) -> bool:
     The previous folder goes to a name of its own (tier1.old-<time>) rather than a fixed
     tier1.old: a bundle put in place by hand with sudo is owned by root, the service cannot
     delete its files, and a fixed name then blocked every later swap with FileExistsError
-    (zone, 23 Oct 2026). Whatever cannot be removed is left behind and named in the log."""
+    (server, 23 Oct 2026). Whatever cannot be removed is left behind and named in the log."""
     first = not ft.TIER1_DIR.exists()
     if not first:
         old = ft.CACHE_DIR / f"tier1.old-{int(time.time())}-{os.getpid()}"

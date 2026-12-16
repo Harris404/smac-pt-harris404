@@ -24,7 +24,7 @@ The rolling-origin protocol of aim2/backtest.py moved into production:
              and only then live/model.json is replaced atomically; the previous pointer is
              appended to live/model_history.jsonl. The served process follows the pointer
              (LiveService._maybe_reload) without a restart.
-Scheduled weekly by launchd (au.edu.uq.reit7820.retrain, Sunday 02:00, before the 04:30
+Scheduled weekly by launchd (smac.retrain, Sunday 02:00, before the 04:30
 calibration), log data/collector/live-retrain.log. --dry-run trains and gates but writes no
 shifts and moves no pointer.
 """

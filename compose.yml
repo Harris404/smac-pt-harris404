@@ -1,5 +1,5 @@
-# Your agent, and the console that calls it over HTTP by name, the same way the
-# Showcase Orchestrator will. Keys come from .env beside this file.
+# Your agent, and the console that calls it over HTTP by name, the same way
+# any MCP client would. Keys come from .env beside this file.
 #
 #   docker compose up -d --build
 #   open http://localhost:8080
@@ -64,34 +64,18 @@ services:
     depends_on:
       public_transport: {condition: service_healthy}
 
-  # A public HTTPS address for your agent, so the Orchestrator can reach it from
-  # Week 9 onward. Opt-in, and needs no account:
+  # A public HTTPS address for your agent, so a remote client can reach it.
+  # Opt-in, and needs no account:
   #
   #   docker compose --profile tunnel up -d
   #
-  # The address changes every time the tunnel restarts. Re-register it when it does.
+  # The address changes every time the tunnel restarts. The server has no
+  # authentication of its own, so anyone with the address can call it.
   tunnel:
     image: cloudflare/cloudflared:latest
     command: tunnel --no-autoupdate --url http://public_transport:8000
     profiles: ["tunnel"]
     restart: unless-stopped
-    depends_on:
-      public_transport: {condition: service_healthy}
-
-  # The handshake test, run against your agent the way the Orchestrator connects
-  # to it. Needs the smac-handshake-test/ folder in the repository root, and
-  # writes handshake_report.json there for you to commit.
-  #
-  #   docker compose run --rm handshake
-  handshake:
-    image: python:3.12-slim
-    profiles: ["handshake"]
-    working_dir: /repo/smac-handshake-test
-    volumes:
-      - .:/repo
-    command: >-
-      sh -c "pip install -q --root-user-action=ignore --disable-pip-version-check -r requirements.txt
-      && python handshake.py http://public_transport:8000/mcp --examples examples.json --json /repo/handshake_report.json"
     depends_on:
       public_transport: {condition: service_healthy}
 

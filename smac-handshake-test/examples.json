@@ -1,7 +1,0 @@
-{
-  "get_arrival_prediction": {"stop_id": "11501", "route": "M2"},
-  "check_service_alerts": {"route": "M2"},
-  "get_headway_regularity": {"stop_id": "11501", "route": "M2"},
-  "plan_journey": {"origin": "UQ Lakes station", "destination": "Roma Street station"},
-  "assess_journey_feasibility": {"origin": "UQ Lakes station", "destination": "Roma Street station", "arrival_deadline": "09:00"}
-}

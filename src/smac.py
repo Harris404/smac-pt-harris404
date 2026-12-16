@@ -1,9 +1,6 @@
 """
-smac.py - shared plumbing for every REIT7820 agent.
-
-You do not need to edit this file. You should read it once, though: every
-function here exists because the specification requires something, and using
-them is what makes your agent pass the Week 9 handshake test.
+smac.py - shared plumbing: identity check, response envelope, time
+budget and data conventions.
 """
 
 from __future__ import annotations
@@ -20,12 +17,12 @@ from typing import Any, Iterable
 
 # The SDK passes a ToolError's message to the caller. Anything else it treats
 # as a crash and replaces with "Error executing tool <name>", which tells the
-# Orchestrator nothing.
+# orchestrator nothing.
 from mcp.server.mcpserver.exceptions import ToolError
 
 # Identity
 
-# The seven domains are fixed by the specification. The kit ships skeletons for
+# The scaffold this started from defines seven domains and ships skeletons for
 # the first three, but this must accept every name the spec permits - rejecting
 # a conformant agent here would fail you at startup for something the spec
 # explicitly allows.
@@ -35,7 +32,7 @@ SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 
 
 def check_identity(agent_name: str, version: str) -> None:
-    """Fail loudly at startup rather than quietly at the handshake test."""
+    """Fail loudly at startup rather than quietly in a client."""
     if not AGENT_NAME_RE.match(agent_name):
         raise ValueError(
             f"AGENT_NAME {agent_name!r} does not match the required pattern:\n"
@@ -70,7 +67,7 @@ def out_of_scope(reason: str, sources: Iterable[str] = ()) -> dict[str, Any]:
     """Say honestly that a query is outside your coverage.
 
     Do NOT invent an answer for a question you cannot serve. Behaviour under
-    out-of-scope queries is part of the Showcase rubric, and the Orchestrator
+    out-of-scope queries matters as much as a right answer: an orchestrator
     can route to another agent if you tell it plainly that you cannot help.
     """
     return {"status": "out_of_scope", "reason": reason, "sources": list(sources)}
@@ -78,7 +75,7 @@ def out_of_scope(reason: str, sources: Iterable[str] = ()) -> dict[str, Any]:
 
 # Safety wrapper
 
-TOOL_BUDGET_SECONDS = 45.0  # spec allows 45s; we return before that
+TOOL_BUDGET_SECONDS = 45.0  # a tool call must return within this
 
 _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="smac-tool")
 
@@ -97,7 +94,7 @@ def guard(fn):
       2. Anything still running at 40s is abandoned with a clear timeout error,
          so you stay inside the 45s budget.
       3. Your docstring is cleaned up, so the indentation of a multi-line
-         docstring does not leak into the description the Orchestrator reads.
+         docstring does not leak into the description the orchestrator reads.
     """
 
     @functools.wraps(fn)
@@ -107,7 +104,7 @@ def guard(fn):
         except _FuturesTimeout:
             raise ToolError(
                 f"{fn.__name__} did not finish within {TOOL_BUDGET_SECONDS:.0f}s. "
-                "Cache your data or narrow the query - the spec limit is 45s."
+                "Cache your data or narrow the query - the limit is 45s."
             ) from None
         except Exception as exc:  # noqa: BLE001 - deliberate: never crash
             raise ToolError(f"{fn.__name__} failed: {type(exc).__name__}: {exc}") from None
@@ -127,7 +124,7 @@ BRISBANE_TZ = timezone(timedelta(hours=10))  # AEST year-round, no daylight savi
 
 
 def in_seq(lat: float, lon: float) -> bool:
-    """True if a WGS84 point is inside the theme's SEQ coverage area."""
+    """True if a WGS84 point is inside the SEQ coverage area."""
     return (
         SEQ_BBOX["lat_min"] <= lat <= SEQ_BBOX["lat_max"]
         and SEQ_BBOX["lon_min"] <= lon <= SEQ_BBOX["lon_max"]
@@ -142,8 +139,7 @@ def now_brisbane() -> str:
 def money(amount: float | int | str | Decimal) -> str:
     """AUD as a decimal string: money(0.5) -> '0.50'.
 
-    This is the convention students most often get wrong. The spec wants a
-    string, not a float - floats cannot represent cents exactly.
+    A string, not a float: floats cannot represent cents exactly.
     """
     return str(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 

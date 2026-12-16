@@ -16,11 +16,10 @@ Choose a tier with LLM_MODEL, or per call:
 
     ask(system, user, model="claude-sonnet-5")
 
-Model tier is one of the ablation options, so this is your independent variable.
 Whichever you use is reported in health.llm_backend.
 
 Every call appends a line to usage.jsonl - tokens, latency and cost. That file
-is your cost dataset for the report; don't delete it.
+is the cost record.
 """
 
 from __future__ import annotations
@@ -54,7 +53,7 @@ def model_name(model: str | None = None) -> str:
     """The model in use - reported in health.
 
     Never raises: health must answer even before a key is set, otherwise the
-    Orchestrator's liveness probe fails for a reason unrelated to liveness.
+    orchestrator's liveness probe fails for a reason unrelated to liveness.
     """
     if not configured():
         return "unconfigured"

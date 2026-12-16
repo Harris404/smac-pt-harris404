@@ -6,7 +6,7 @@ relay fidelity for language-model agents with no prior knowledge of the tool.
     python aim3/ablation.py --models claude-opus-5 claude-haiku-4-5 [--conditions A B C] [--permute] [--limit N]
     python aim3/ablation.py --resummarise data/aim3/results/ablation_<stamp>.json
 
-Design (proposal, Interface layer and Evaluation design):
+Design:
   conditions   A minimal / B functional / C uncertainty-aware (aim3/conditions.py); with
                --permute every condition is also run with tool names replaced by neutral
                tokens (RoTBench), so selection must rest on the description alone

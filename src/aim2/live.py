@@ -392,7 +392,7 @@ class LiveState:
         # one connection each, shared by the refresh thread and the tool threads under self.lock
         self.gx = sqlite3.connect(f"file:{GTFS_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
         self.cx = sqlite3.connect(f"file:{COLLECTOR_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
-        # arrivals.db is optional: without it (the zone, fed by recorder.py) no visit is ever
+        # arrivals.db is optional: without it (the server, fed by recorder.py) no visit is ever
         # confirmed and the confirmed-visit features stay at their "none yet" values
         self.ob = (sqlite3.connect(f"file:{ARRIVALS_DB}?mode=ro", uri=True, timeout=10, check_same_thread=False)
                    if visits == "stream" and ARRIVALS_DB.exists() else None)

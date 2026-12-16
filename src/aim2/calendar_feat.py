@@ -7,7 +7,7 @@ contains a holiday (the 18 Aug - 8 Sep 2026 window has none, so every flag is co
 Flags: qld_public_holiday, qld_school_holiday, uq_teaching (semester weeks excluding the
 mid-semester break), days_to_public_holiday (capped at 14; 0 on the day). Dates below are
 the published 2026 Queensland / UQ calendars as known when written - VERIFY before the
-semester-end rerun (Term 4 start and the UQ break dates in particular).
+next rerun (Term 4 start and the UQ break dates in particular).
 """
 from __future__ import annotations
 

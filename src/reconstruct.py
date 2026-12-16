@@ -1,5 +1,5 @@
 """
-reconstruct.py - geofence arrival reconstruction (proposal Week 4 milestone).
+reconstruct.py - geofence arrival reconstruction.
 
 Turns the collected VehiclePositions archive into OBSERVED arrival and
 departure events, independent of any prediction:
@@ -133,7 +133,7 @@ def build_gtfs_index(download: bool = True, out: Path | None = None) -> None:
     drops superseded service ids, so a single current package cannot
     reconstruct last week: 13-30% of trips on 27-30 Aug 2026 were only in the
     18 Aug package. stop_times.txt is 164 MB - this is the one-off startup
-    indexing the kit tells you to do instead of parsing it inside a tool call.
+    indexing done instead of parsing it inside a tool call.
 
     `out` writes the finished index to another path instead of GTFS_DB (the
     agent's in-process refresh builds beside the live index and swaps it in

@@ -9,7 +9,7 @@ exactly what plan_journey returns.
 
 The timetable for one service day is assembled from gtfs_index.db (built by
 reconstruct.py --build-gtfs) on first use and cached in memory - this is the
-startup indexing the kit mandates instead of parsing the 164 MB stop_times.txt
+startup indexing used instead of parsing the 164 MB stop_times.txt
 inside a tool call. Assembly takes a few seconds; queries after that are
 milliseconds.
 

@@ -1,5 +1,5 @@
 """
-fetch_tier1.py - put the tier-1 data bundle on a machine that has no archive (the zone).
+fetch_tier1.py - put the tier-1 data bundle on a machine that has no archive (the server).
 
     python fetch_tier1.py https://api.github.com/repos/<owner>/<repo>/releases/tags/zone-bundle
     python fetch_tier1.py https://github.com/<owner>/<repo>/releases/download/<tag>/smac-tier1-<date>.tar.gz
@@ -9,7 +9,7 @@ Three source forms. A GitHub release's tag endpoint (the first line; the only fo
 works on a private repository, with a token in TIER1_TOKEN): the script reads the
 release's asset list and downloads the asset named smac-tier1-latest.tar.gz (--asset
 changes the name) through its API URL. A direct https address of the bundle: on a public
-repository the browser download address, or any web server. A local file. On the zone
+repository the browser download address, or any web server. A local file. On the server
 bundle_refresh.py uses the same functions to follow the release without a restart.
 
 Tier 1 is the small, archive-derived data that get_arrival_prediction needs for the
@@ -48,7 +48,7 @@ The bundle is built on the author's machine by aim2/bundle_tier1.py and carries 
 MANIFEST.json of sha256 sums. This script downloads it (or reads a local file), checks
 every member against the manifest, and unpacks it into src/.cache/tier1/ in exactly the
 layout rtdata.py and crowding.py look for when SMAC_STATS_DB / SMAC_AIM2_DIR are unset
-and the archive folder is absent. It writes nowhere else: the zone's mcp-agent.toml
+and the archive folder is absent. It writes nowhere else: the server's mcp-agent.toml
 lists src/.cache/ as the only writable folder. Exit status 2 on a checksum or manifest
 mismatch, 1 on any other failure, 0 when the files are in place.
 
@@ -211,7 +211,7 @@ def release_assets(tag_url: str) -> dict[str, str]:
     """{asset name: API download URL} of the GitHub release at its tag endpoint
     (https://api.github.com/repos/<owner>/<repo>/releases/tags/<tag>). The API URLs work on
     a private repository with TIER1_TOKEN; they change on every re-upload, which is why the
-    zone is given the tag endpoint and not an asset address."""
+    server is given the tag endpoint and not an asset address."""
     with open_url(tag_url, accept="application/vnd.github+json", timeout=60) as resp:
         release = json.load(resp)
     return {a["name"]: a["url"] for a in release.get("assets", []) if "name" in a and "url" in a}
@@ -392,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{manifest.get('built_at')} unpacked into {dest}")
     for name in manifest["_files"]:
         print(f"  {name:55s} {int(manifest['files'][name]['size']) / 1e6:6.2f} MB")
-    print("restart the agent to pick the files up (on the zone: sudo systemctl restart mcp-agent)")
+    print("restart the agent to pick the files up (on the server: sudo systemctl restart mcp-agent)")
     return 0
 
 

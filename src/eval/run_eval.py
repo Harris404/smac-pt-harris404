@@ -1,12 +1,12 @@
 """
 run_eval.py - run your evaluation against your live agent.
 
-    python eval/run_eval.py --tasks eval/tasks.charging.json
+    python eval/run_eval.py --tasks eval/tasks.public_transport.json
 
 A case is three things: the `prompt` a user would ask, the `tools` you expect
 called in order with their arguments, and the `output` you expect back.
 
-The runner calls the tools over MCP, exactly as the Orchestrator will, and
+The runner calls the tools over MCP, exactly as the orchestrator will, and
 checks that everything in `output` appears in the response. Extra fields are
 ignored, so you assert only what you have ground truth for.
 
@@ -84,7 +84,7 @@ async def final_response(prompt: str, agents: list[dict]) -> str:
     """The answer a model gives when it uses your tools for this prompt.
 
     The same loop as ask.py and the console: the model sees only your tool names
-    and descriptions, as the Orchestrator will. It is recorded, not scored -
+    and descriptions, as the orchestrator will. It is recorded, not scored -
     pass or fail comes from the tool output above.
     """
     try:
@@ -163,7 +163,7 @@ def start_wandb(args):
     # WANDB_PROJECT may be "project" or "entity/project". wandb validates the
     # variable from the environment before the explicit argument applies, so a
     # split has to be written back rather than only passed to init().
-    project = os.environ.get("WANDB_PROJECT", "reit7820-eval")
+    project = os.environ.get("WANDB_PROJECT", "smac-pt-eval")
     entity = os.environ.get("WANDB_ENTITY") or None
     if "/" in project:
         entity, project = project.split("/", 1)

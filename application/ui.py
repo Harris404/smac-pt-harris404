@@ -1,10 +1,10 @@
 """
-A demonstration console for the Smart Mobility Agent Collective.
+A demonstration console for the public transport agent.
 
 This is a real MCP client. It speaks Streamable HTTP to your agent server,
 discovers its tools at runtime, and calls them. Nothing here is
-stubbed, and the console has no special access: it sees exactly what the
-Showcase Orchestrator will see, which is a list of tool names, descriptions and
+stubbed, and the console has no special access: it sees exactly what
+any orchestrator would see, which is a list of tool names, descriptions and
 parameter descriptions.
 
     python application/ui.py        # http://127.0.0.1:8080
@@ -63,7 +63,7 @@ async def bearer_transport(url: str, token: str):
 def connect(url: str, read_timeout_seconds: float) -> Client:
     """The client for one agent.
 
-    A deployed zone sits behind a bearer token; the laptop agent does not. With
+    A deployed server sits behind a bearer token; the laptop agent does not. With
     MCP_TOKEN set, every request carries it. The token is read here and nowhere
     else, and never logged.
     """
@@ -76,7 +76,7 @@ def readable(exc: BaseException) -> str:
     """An unreachable agent surfaces as an ExceptionGroup wrapping the real error.
 
     "unhandled errors in a TaskGroup" says nothing useful when you are scanning
-    fifty-five rows for the dead one, or reading back a retry record.
+    a long list for the dead one, or reading back a retry record.
     """
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
         exc = exc.exceptions[0]
@@ -102,7 +102,7 @@ async def discover() -> list[dict]:
                             name: schema.get("description", "")
                             for name, schema in (t.input_schema or {}).get("properties", {}).items()
                         },
-                        # Kept whole because the trace logs the schemas the Orchestrator
+                        # Kept whole because the trace logs the schemas the orchestrator
                         # saw at selection time, not a summary of them.
                         "input_schema": t.input_schema or {},
                     }
@@ -181,11 +181,11 @@ async def call_with_fallback(agents: list[dict], agent_id: str, tool: str,
 
     Capability overlap is expected, so a failed call need not fail the
     query: another agent in the domain may serve a tool of the same name. With
-    fifty-five student deployments, something is always down.
+    many deployments, something is always down.
 
     An `out_of_scope` response is NOT a failure and never triggers a fallback -
     it is a correct answer, and retrying it elsewhere would punish the
-    honesty the rubric rewards. Only transport errors and MCP tool errors do.
+    honesty worth rewarding. Only transport errors and MCP tool errors do.
 
     Every attempt is recorded on the returned step, which is logged as
     `retry_behaviour`.
@@ -311,7 +311,7 @@ def unwrap_answer(text: str) -> str:
     """The answer sentence from a reply that wrapped it in the router's own JSON once too
     often: a model sometimes returns {"action": "answer", "text": "\"action\": \"answer\",
     \"text\": \"...\"}"} or a bare `"action": "answer", "text": "..."}`, and the demo then
-    showed the wrapper (zone run, 20 Oct 2026, pt-feasibility). Returns the text unchanged
+    showed the wrapper (server run, 20 Oct 2026, pt-feasibility). Returns the text unchanged
     when it is not wrapped."""
     body = text.strip()
     for _ in range(3):
@@ -357,8 +357,8 @@ async def run_with_model(query: dict, agents: list[dict],
 
     The model here is the *router's*, which is not the same thing as an agent's.
     Each agent writes its own prose with whatever it is configured with; this
-    picks the tools. Keeping them separate is the point: at the Showcase the
-    Orchestrator's model is not yours to choose.
+    picks the tools. Keeping them separate is the point: in real use
+    the orchestrator's model is not yours to choose.
     """
     menu = tool_menu(agents)
     trace: list[dict] = []

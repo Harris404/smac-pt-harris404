@@ -10,11 +10,11 @@ compared.
     # the laptop agent
     PT_URL=http://127.0.0.1:8001/mcp python application/run_presets.py
 
-    # the zone, behind its bearer token (read it over ssh; never paste it)
-    export MCP_TOKEN=$(ssh <user>@<zone> cat /opt/mcp-agent/TOKEN.txt)
-    PT_URL=https://<zone>.uqcloud.net/mcp python application/run_presets.py
+    # a deployed server, behind its bearer token (never paste it)
+    export MCP_TOKEN=...
+    PT_URL=https://<your-server>/mcp python application/run_presets.py
 
-Writes review/zone-presets-<date>.md (--out to choose). The file carries the
+Writes logs/presets-<date>.md (--out to choose). The file carries the
 agent URL, the model and whether a token was in use, never the token or a key.
 """
 
@@ -74,7 +74,7 @@ async def main() -> int:
     ap.add_argument("--model", default=os.environ.get("LLM_MODEL") or DEFAULT_MODEL,
                     help=f"router model (default: $LLM_MODEL or {DEFAULT_MODEL})")
     ap.add_argument("--out", type=Path,
-                    default=ROOT / "review" / f"zone-presets-{datetime.now():%Y-%m-%d}.md")
+                    default=ROOT / "logs" / f"presets-{datetime.now():%Y-%m-%d}.md")
     ap.add_argument("--json", type=Path, default=None,
                     help="also write the full traces (tool results included) here")
     ap.add_argument("--only", nargs="*", default=None, help="preset ids to run (default: all)")

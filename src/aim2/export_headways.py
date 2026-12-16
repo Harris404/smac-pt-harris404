@@ -1,5 +1,5 @@
 """
-aim2/export_headways.py - precomputed observed-headway statistics for the zone bundle.
+aim2/export_headways.py - precomputed observed-headway statistics for the server bundle.
 
     cd src && .venv/bin/python aim2/export_headways.py                 # adds the tables to ../bundles/delay_samples.db
     cd src && .venv/bin/python aim2/export_headways.py --days 28 --out ../bundles/delay_samples.db
@@ -30,7 +30,7 @@ Monte Carlo charges its scheduled median for a missed transfer at a stop the per
 does not cover (the archive path, which has no such fallback, assumes 900 s there).
 
 The tables go into delay_samples.db rather than a file of their own so the bundle's member
-list, fetch_tier1.py's checks and the zone commands stay as they are; the file grows by a
+list, fetch_tier1.py's checks and the server commands stay as they are; the file grows by a
 few megabytes. rtdata.py reads them only when arrivals.db is absent, and every stratum
 tag then ends in ":export".
 """

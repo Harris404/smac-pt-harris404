@@ -4,7 +4,7 @@ recorder.py - a built-in GTFS-RT feed recorder for a machine without the archive
 The laptop's collector (data/collector/collect.py, outside this repository) stores every
 prediction revision, vehicle position and alert in seq_rt.db, and that database is what
 prediction_stability, the per-trip trail/continuity signals and the served LightGBM model
-read. The zone has no such process and no archive. This module gives the agent its own,
+read. The server has no such process and no archive. This module gives the agent its own,
 much smaller recorder: a daemon thread that polls Translink's TripUpdates, VehiclePositions
 and Alerts feeds once a minute and writes them into
 
@@ -50,7 +50,7 @@ import rtdata
 INTERVAL_S = 60                 # poll period, as the collector's
 HORIZON_S = 60 * 60             # only predictions within the next hour, as the collector's
 KEEP_S = max(0, int(os.environ.get("SMAC_RECORDER_KEEP_S", str(6 * 3600)) or 0))
-USER_AGENT = "REIT7820-SMAC-agent/0.1 recorder"
+USER_AGENT = "smac-pt-reliability/0.10 recorder"
 FETCH_TIMEOUT_S = 45.0
 BASE = "https://gtfsrt.api.translink.com.au/api/realtime/SEQ"
 FEEDS = {                        # poll_log `feed` value -> URL (TripUpdates and Alerts as rtdata fetches them)

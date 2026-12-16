@@ -1,11 +1,5 @@
 # Aim 2: causal history repair (3 September 2026)
 
-New opt-in V2 (6 September; original training remains paused): [joint event records, feature pruning, and directed interval-event GNN — Chinese report](/Users/paris404/Desktop/REIT7820/agent/src/aim2/EVENT_V2_REPORT.zh.md). The independent [V2 calibration/test runner](/Users/paris404/Desktop/REIT7820/agent/src/aim2/EVENT_V2_EVALUATION.md) is now implemented and regression-tested; only a completed run's result manifest establishes that its held-out stages finished, not the presence of the runner or old smoke outputs.
-
-Optional relation extension: [directed partial overlap, skip-stop evidence, and GPS subsegment durations](OVERLAP_EXPERIMENT.md).
-
-Matched real-data rerun: [LightGBM and STGCN with independent calibration/test](COMPARISON_EXPERIMENT.md).
-
 ## Status
 
 The original models used realised residuals (`y`) from recent prediction-issue

@@ -8,8 +8,8 @@ TIME-TO-SETTLE (--settle). Defined against observation rather than against the
 prediction's own history: for each stop visit, the last moment the displayed
 prediction was still more than SETTLE_TOL_S wrong about the arrival the vehicle
 actually made. settle lead = observed arrival - that moment. A visit whose
-prediction was never materially wrong "settled from first sight". This is the
-metric §3.3 of the proposal promises, made computable by the geofence
+prediction was never materially wrong "settled from first sight". It is
+made computable by the geofence
 reconstruction.
 
 FORMAL DEFINITION (--define). Three candidate stability scores are computed

@@ -15,11 +15,9 @@ wandb/
 # macOS Finder droppings
 .DS_Store
 
-# handshake test environment, run logs, and the legacy key path (a link to .env)
-.venv-handshake/
+# run logs, and the legacy key path (a link to .env)
 logs/
 docker/.env
-handshake_8*.json
 
 # data mounted into the container when the archive is not on this machine (compose.yml defaults)
 data-collector/

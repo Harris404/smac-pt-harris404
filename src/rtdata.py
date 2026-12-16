@@ -25,9 +25,9 @@ Three things live here, matching the three time scales of the design:
      error (stability_study.py --define).
 
 The collector database is NOT part of this repository. Point SMAC_RT_DB at it
-(defaults to the author's local path). It is opened read-only; the collector
+(defaults to a data/ folder beside the repository). It is opened read-only; the collector
 keeps writing to it in WAL mode, which tolerates concurrent readers. A machine
-without it (the zone) records the feeds itself into src/.cache/tier2/seq_rt.db
+without it (the server) records the feeds itself into src/.cache/tier2/seq_rt.db
 (recorder.py, same schema, last six hours) and COLLECTOR_DB points there.
 """
 
@@ -45,20 +45,20 @@ RT_FEED_URL = "https://gtfsrt.api.translink.com.au/api/realtime/SEQ/TripUpdates"
 RT_LICENCE = "Translink SEQ GTFS-Realtime (TripUpdates) via data.qld.gov.au, CC BY 4.0"
 ARCHIVE_NOTE = "Author-collected SEQ GTFS-RT revision archive, 18 Aug 2026 onward (source feed CC BY 4.0)"
 
-# The revision archive the collector writes (SMAC_RT_DB, default the author's path). The
+# The revision archive the collector writes (SMAC_RT_DB, default ../data beside the repository). The
 # folder it sits in is where the derived files live too (rt_stats.db, arrivals.db, the
 # timetable index, ../aim2), whether or not the archive itself is present.
 ARCHIVE_DB = Path(os.environ.get(
     "SMAC_RT_DB",
-    Path.home() / "Desktop/REIT7820/data/collector/seq_rt.db",
+    Path(__file__).resolve().parents[2] / "data/collector/seq_rt.db",
 ))
 ARCHIVE_DIR = ARCHIVE_DB.parent
-# src/.cache: the one folder a fresh clone, the Docker image and the zone can all write.
+# src/.cache: the one folder a fresh clone, the Docker image and the server can all write.
 # SMAC_CACHE_DIR moves it (tests use a scratch folder so the real one stays untouched).
 CACHE_DIR = Path(os.environ.get("SMAC_CACHE_DIR") or Path(__file__).resolve().parent / ".cache")
 # Stats live NEXT TO the archive, not in the repo: they are derived from it,
 # machine-local, and in Docker both arrive through the same read-only mount.
-# A machine without the archive (the zone) can hold a copy under src/.cache/tier1/,
+# A machine without the archive (the server) can hold a copy under src/.cache/tier1/,
 # put there by fetch_tier1.py; that copy answers only when the one beside the
 # archive is absent, so the laptop and Docker keep reading beside the archive.
 TIER1_DIR = CACHE_DIR / "tier1"
@@ -420,7 +420,7 @@ def _fetch_trip_updates() -> list[dict]:
     """Flatten the live TripUpdates feed into per-stop arrival records."""
     from google.transit import gtfs_realtime_pb2 as pb  # imported lazily
     raw = httpx.get(RT_FEED_URL, timeout=20.0,
-                    headers={"User-Agent": "REIT7820-SMAC-agent/0.1"}).content
+                    headers={"User-Agent": "smac-pt-reliability/0.10"}).content
     msg = pb.FeedMessage()
     msg.ParseFromString(raw)
     rows, cancelled = [], {}
@@ -1078,7 +1078,7 @@ def _fetch_alerts() -> list[dict]:
     """Flatten the live ServiceAlerts feed into plain records."""
     from google.transit import gtfs_realtime_pb2 as pb  # imported lazily
     raw = httpx.get(ALERTS_URL, timeout=20.0,
-                    headers={"User-Agent": "REIT7820-SMAC-agent/0.1"}).content
+                    headers={"User-Agent": "smac-pt-reliability/0.10"}).content
     msg = pb.FeedMessage()
     msg.ParseFromString(raw)
     now = time.time()

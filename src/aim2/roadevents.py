@@ -38,7 +38,7 @@ on the samples with a live event within 200 m (125,952 and 15,679 of them), -0.6
 500 m. No test day moves by more than 0.5 s. The association in the paired study does not survive
 the features already in the model: the exposed stops' larger errors are carried by the stop's own
 encoding, the time of day and the vehicle's live state, and what remains is within day-to-day noise.
-A negative result for the proposal's disruption hypothesis at this scale of data.
+A negative result for the disruption hypothesis at this scale of data.
 """
 from __future__ import annotations
 

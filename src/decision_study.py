@@ -1,6 +1,6 @@
 """
-decision_study.py - decision usefulness of the served intervals (proposal, evaluation
-design): three departure policies compared on making a deadline and on the waiting
+decision_study.py - decision usefulness of the served intervals:
+three departure policies compared on making a deadline and on the waiting
 they cost, replayed on the archive with everything the agent would have known.
 
     python decision_study.py --days 2026-09-02 2026-09-03 ... [--deadlines 20 40] [--per-cycle 120] [--step 20]

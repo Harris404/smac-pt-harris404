@@ -1,5 +1,5 @@
 """
-aim2/export_tier3.py - thin the observed-arrivals archive into delay_samples.db for the zone.
+aim2/export_tier3.py - thin the observed-arrivals archive into delay_samples.db for the server.
 
     cd src && .venv/bin/python aim2/export_tier3.py                 # -> ../bundles/delay_samples.db
     cd src && .venv/bin/python aim2/export_tier3.py --per-stratum 3000 --seed 0 --force
@@ -7,7 +7,7 @@ aim2/export_tier3.py - thin the observed-arrivals archive into delay_samples.db 
 assess_journey_feasibility draws its Monte Carlo delays from two readers in rtdata.py:
 delay_samples() (non-origin observations of a route, banded by day type and time band)
 and origin_departure_stats() (departures at a trip's first stop, by route, stop, day type
-and band). Both read the `observed` table of arrivals.db, 4 GB and growing, which a zone
+and band). Both read the `observed` table of arrivals.db, 4 GB and growing, which a server
 cannot hold. This script writes a small SQLite file holding, for every stratum those two
 readers distinguish, at most --per-stratum delays chosen by a seeded random sample and
 packed as little-endian int16 seconds (2 bytes a sample):
@@ -22,7 +22,7 @@ packed as little-endian int16 seconds (2 bytes a sample):
 The two headway tables are written by aim2/export_headways.py (called at the end of this
 run; --headway-days sets the window): what rtdata.headway_stats computes from arrivals.db
 for get_headway_regularity and the missed-transfer wait of assess_journey_feasibility,
-precomputed per stratum so the zone can answer without the archive.
+precomputed per stratum so the server can answer without the archive.
 
 The same filters as the readers are applied first (delay within -1800..3600 s, t_dep
 present at origins), so a stratum with fewer rows than the cap is copied whole and a
@@ -198,7 +198,7 @@ def export(src_db: Path, out: Path, per_stratum: int = PER_STRATUM, seed: int = 
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Thin arrivals.db into delay_samples.db for the zone bundle")
+    ap = argparse.ArgumentParser(description="Thin arrivals.db into delay_samples.db for the server bundle")
     ap.add_argument("--src", default=str(rtdata.ARRIVALS_DB), help=f"arrivals.db to read (default {rtdata.ARRIVALS_DB})")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help=f"output file (default {DEFAULT_OUT}, git-ignored)")
     ap.add_argument("--per-stratum", type=int, default=PER_STRATUM, help=f"samples kept per stratum (default {PER_STRATUM})")

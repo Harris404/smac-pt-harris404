@@ -10,7 +10,7 @@ worst possible moment. Each check says what is wrong and where to fix it, rather
 than leaving a stack trace to interpret.
 
 Both keys are required. A missing or rejected Claude key fails, and so does a
-missing W&B key, because nothing in the kit runs without them.
+missing W&B key, because the agent needs the first and run_eval.py the second.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ def check_wandb_key() -> dict:
         return _check("W&B key", FAIL, "none set, so run_eval.py will not run",
                       "Put it in .env at the repository root, then restart:\n"
                       "    WANDB_API_KEY=...")
-    return _check("W&B key", OK, f"set, project {os.environ.get('WANDB_PROJECT') or 'reit7820-eval'}")
+    return _check("W&B key", OK, f"set, project {os.environ.get('WANDB_PROJECT') or 'smac-pt-eval'}")
 
 
 def check_datasets(fetch: bool = False) -> list[dict]:

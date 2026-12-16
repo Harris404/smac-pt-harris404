@@ -1,7 +1,7 @@
-# Secrets - spec §8. Committing a key is a security incident, not a style issue.
+# Secrets. Committing a key is a security incident, not a style issue.
 .env
 
-# Your cost dataset. Keep it locally for the report; don't commit it.
+# Token and cost log. Local only.
 usage.jsonl
 
 # Cached downloads of open datasets

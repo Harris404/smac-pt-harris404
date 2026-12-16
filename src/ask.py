@@ -1,8 +1,8 @@
 """
-ask.py - put any question to your agent the way the Orchestrator will.
+ask.py - put any question to your agent the way the orchestrator will.
 
-    docker compose exec -T charging python ask.py < prompt.txt
-    docker compose exec charging python ask.py "Where can I charge near Toowong?"
+    docker compose exec -T public_transport python ask.py < prompt.txt
+    docker compose exec public_transport python ask.py "When is the next 66 at UQ Lakes?"
 
 A model sees only your tools' names and descriptions, chooses which to call, and
 answers from what they return - the same loop the console runs. Every step is
