@@ -1464,7 +1464,10 @@ def _live_condition(rides: list[dict], midnight: float, now: float) -> bool:
                                    "prediction_basis": ("vehicle_tracked" if reporting else
                                                         "vehicle_assigned_not_reporting" if hit.get("vehicle_id")
                                                         else "schedule_only")}
-            elif tid and tid in rtdata.live_trips(route):
+            elif tid and board_ts - now <= LIVE_HORIZON_S and tid in rtdata.live_trips(route):
+                # In the feed but not at this stop: gone early. Only near the boarding time,
+                # because the feed lists stops about an hour ahead, so a trip already running
+                # upstream is also absent from a stop it has not got to yet.
                 live = {"status": "passed"}
         if (live["status"] in ("cancelled", "passed", "no_service")
                 or live.get("no_show", {}).get("probability", 0.0) > 0):
